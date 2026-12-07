@@ -87,6 +87,9 @@ contract BeaconProxyWithImmutableArgs is BeaconProxy {
 
         assembly {
             let cdSize := calldatasize()
+            if lt(cdSize, 4) {
+                revert(0, 0)
+            }
             calldatacopy(0, 0, cdSize)
             mstore(cdSize, w0)
             mstore(add(cdSize, 0x20), w1)

@@ -189,11 +189,11 @@ contract PanopticFactoryV3 is FactoryNFT, Multicall {
             )
         );
 
-        newPoolContract.initialize();
+        s_getPanopticPool[v3Pool][riskEngine] = newPoolContract;
+
         collateralTracker0.initialize();
         collateralTracker1.initialize();
-
-        s_getPanopticPool[v3Pool][riskEngine] = newPoolContract;
+        newPoolContract.initialize();
 
         // Issue reward NFT to donor
         uint256 tokenId = uint256(uint160(address(newPoolContract)));

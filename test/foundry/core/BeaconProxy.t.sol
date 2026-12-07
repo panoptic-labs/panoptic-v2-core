@@ -325,6 +325,37 @@ contract BeaconProxyTest is Test {
         );
     }
 
+    function test_Guardrails_ShortCalldataCannotForgeSelectorFromArgs() public {
+        // Craft a fake panopticPool address whose leading 4 bytes match CollateralTrackerV2.initialize.selector
+        address selectorPool = address(
+            uint160(uint256(bytes32(CollateralTrackerV2.initialize.selector)) >> 96)
+        );
+        address ctProxy = address(
+            new BeaconProxyWithImmutableArgs(
+                address(collateralBeacon),
+                abi.encodePacked(
+                    selectorPool,
+                    true,
+                    address(token0),
+                    address(token0),
+                    address(token1),
+                    address(riskEngine),
+                    address(manager),
+                    uint24(500)
+                )
+            )
+        );
+
+        // Empty (0-byte) and 1..3-byte calls must revert rather than executing initialize() via args
+        (bool ok0, ) = ctProxy.call("");
+        assertFalse(ok0, "0-byte calldata must revert");
+        (bool ok3, ) = ctProxy.call(hex"123456");
+        assertFalse(ok3, "3-byte calldata must revert");
+
+        // Verify initialize() was NOT executed (still succeeds when called properly)
+        CollateralTrackerV2(ctProxy).initialize();
+    }
+
     function test_Guardrails_PlainETHTransferReverts() public {
         PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
         vm.deal(alice, 1 ether);

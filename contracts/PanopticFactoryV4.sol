@@ -172,11 +172,11 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
             key
         );
 
-        newPoolContract.initialize();
+        s_getPanopticPool[panopticPoolKey] = newPoolContract;
+
         collateralTracker0.initialize();
         collateralTracker1.initialize();
-
-        s_getPanopticPool[panopticPoolKey] = newPoolContract;
+        newPoolContract.initialize();
 
         // The Panoptic pool won't be safe to use until the observation cardinality is at least CARDINALITY_INCREASE
         // If this is not the case, we increase the next cardinality during deployment so the cardinality can catch up over time
