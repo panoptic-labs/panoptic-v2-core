@@ -63,6 +63,144 @@ contract CWIAAddressHelper {
     }
 }
 
+/// @dev Minimal mock Uniswap V3 pool + factory for local V3 factory CEI reentrancy testing.
+contract MockV3PoolForCEI {
+    address public token0;
+    address public token1;
+    uint24 public fee;
+    int24 public tickSpacing;
+
+    constructor(address _t0, address _t1, uint24 _fee, int24 _ts) {
+        token0 = _t0;
+        token1 = _t1;
+        fee = _fee;
+        tickSpacing = _ts;
+    }
+
+    function slot0() external pure returns (uint160, int24, uint16, uint16, uint16, uint8, bool) {
+        return (79228162514264337593543950336, 0, 0, 1, 1, 0, true);
+    }
+
+    function increaseObservationCardinalityNext(uint16) external {}
+}
+
+contract MockV3FactoryForCEI {
+    address public pool;
+
+    function setPool(address _pool) external {
+        pool = _pool;
+    }
+
+    function getPool(address, address, uint24) external view returns (address) {
+        return pool;
+    }
+}
+
+/// @dev Malicious ERC20 that attempts to reenter `deployNewPool` and re-initialize trackers inside `approve()`.
+contract ReentrantApproveToken is ERC20S {
+    PanopticFactoryV3 internal targetFactory;
+    address internal token0;
+    address internal token1;
+    uint24 internal fee;
+    IUniswapV3Pool internal v3Pool;
+    IRiskEngine internal targetRiskEngine;
+    bool internal armed;
+    bool public approveCalled;
+    bool public reenterDeployReverted;
+    bool public reenterTrackerInitReverted;
+
+    constructor() ERC20S("Evil", "EVIL", 18) {}
+
+    function arm(
+        PanopticFactoryV3 _factory,
+        address _t0,
+        address _t1,
+        uint24 _fee,
+        IUniswapV3Pool _v3Pool,
+        IRiskEngine _re
+    ) external {
+        targetFactory = _factory;
+        token0 = _t0;
+        token1 = _t1;
+        fee = _fee;
+        v3Pool = _v3Pool;
+        targetRiskEngine = _re;
+        armed = true;
+    }
+
+    function approve(address spender, uint256 amount) public override returns (bool) {
+        if (armed) {
+            armed = false;
+            approveCalled = true;
+            try targetFactory.deployNewPool(token0, token1, fee, targetRiskEngine, 1) {
+                reenterDeployReverted = false;
+            } catch {
+                reenterDeployReverted = true;
+            }
+
+            PanopticPoolV2 registered = targetFactory.getPanopticPool(v3Pool, targetRiskEngine);
+            try registered.collateralToken0().initialize() {
+                reenterTrackerInitReverted = false;
+            } catch {
+                reenterTrackerInitReverted = true;
+            }
+        }
+        return super.approve(spender, amount);
+    }
+}
+
+/// @dev Minimal helper that deploys a V4 PanopticPool + 2 CollateralTrackers using legacy CWIA clones for gas comparison.
+contract LegacyCWIADeployer {
+    using ClonesWithImmutableArgs for address;
+
+    function deployCWIAPool(
+        address poolImpl,
+        address ctImpl,
+        SemiFungiblePositionManagerV4 sfpm,
+        IPoolManager pm,
+        PoolKey calldata key,
+        IRiskEngine re,
+        bytes32 salt32
+    ) external returns (PanopticPoolV2 pp, CollateralTrackerV2 ct0, CollateralTrackerV2 ct1) {
+        uint64 poolId = sfpm.initializeAMMPool(key, re.vegoid());
+        address predicted = ClonesWithImmutableArgs.addressOfClone3(salt32);
+        ct0 = CollateralTrackerV2(
+            ctImpl.clone2(
+                abi.encodePacked(
+                    predicted,
+                    true,
+                    key.currency0,
+                    key.currency0,
+                    key.currency1,
+                    re,
+                    pm,
+                    key.fee
+                )
+            )
+        );
+        ct1 = CollateralTrackerV2(
+            ctImpl.clone2(
+                abi.encodePacked(
+                    predicted,
+                    false,
+                    key.currency1,
+                    key.currency0,
+                    key.currency1,
+                    re,
+                    pm,
+                    key.fee
+                )
+            )
+        );
+        pp = PanopticPoolV2(
+            poolImpl.clone3(abi.encodePacked(ct0, ct1, re, pm, poolId, abi.encode(key)), salt32)
+        );
+        ct0.initialize();
+        ct1.initialize();
+        pp.initialize();
+    }
+}
+
 contract BeaconProxyTest is Test {
     bytes32 internal constant ERC1967_BEACON_SLOT =
         bytes32(uint256(keccak256("eip1967.proxy.beacon")) - 1);
@@ -873,6 +1011,161 @@ contract BeaconProxyTest is Test {
         vm.prank(alice);
         pp.dispatch(posList, new TokenId[](0), new uint128[](1), tickLimits, false, 0);
         assertEq(pp.numberOfLegs(alice), 0);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+              9. FACTORY CEI & INIT-ORDER REENTRANCY GUARD
+    //////////////////////////////////////////////////////////////*/
+
+    function test_FactoryCEI_MaliciousTokenApproveReentrancyBlocked() public {
+        ReentrantApproveToken evil = new ReentrantApproveToken();
+        ERC20S other = new ERC20S("Other", "OTH", 18);
+        (address t0, address t1) = address(evil) < address(other)
+            ? (address(evil), address(other))
+            : (address(other), address(evil));
+
+        MockV3FactoryForCEI mockV3Factory = new MockV3FactoryForCEI();
+        MockV3PoolForCEI mockV3Pool = new MockV3PoolForCEI(t0, t1, 500, TICK_SPACING);
+        mockV3Factory.setPool(address(mockV3Pool));
+
+        SemiFungiblePositionManagerV3 sfpmV3 = new SemiFungiblePositionManagerV3(
+            IUniswapV3Factory(address(mockV3Factory)),
+            10 ** 13,
+            0
+        );
+        UpgradeableBeacon poolV3Beacon = new UpgradeableBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
+            beaconOwner
+        );
+        PanopticFactoryV3 factoryV3 = new PanopticFactoryV3(
+            sfpmV3,
+            IUniswapV3Factory(address(mockV3Factory)),
+            address(poolV3Beacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        evil.arm(
+            factoryV3,
+            t0,
+            t1,
+            500,
+            IUniswapV3Pool(address(mockV3Pool)),
+            IRiskEngine(address(riskEngine))
+        );
+
+        PanopticPoolV2 pp = factoryV3.deployNewPool(
+            t0,
+            t1,
+            500,
+            IRiskEngine(address(riskEngine)),
+            0
+        );
+
+        assertTrue(evil.approveCalled(), "approve callback must have fired");
+        assertTrue(evil.reenterDeployReverted(), "reentrant deployNewPool must revert");
+        assertTrue(evil.reenterTrackerInitReverted(), "tracker must already be initialized");
+        assertEq(
+            address(
+                factoryV3.getPanopticPool(
+                    IUniswapV3Pool(address(mockV3Pool)),
+                    IRiskEngine(address(riskEngine))
+                )
+            ),
+            address(pp)
+        );
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                10. GAS COMPARISON: CWIA CLONE VS BEACON PROXY
+    //////////////////////////////////////////////////////////////*/
+
+    function test_GasComparison_CWIA_vs_BeaconProxy() public {
+        // Deploy a fresh identical pool via legacy CWIA clones
+        LegacyCWIADeployer legacy = new LegacyCWIADeployer();
+        (PanopticPoolV2 cwiaPool, CollateralTrackerV2 cwiaCt0, CollateralTrackerV2 cwiaCt1) = legacy
+            .deployCWIAPool(
+                poolV4Beacon.implementation(),
+                collateralBeacon.implementation(),
+                sfpmV4,
+                IPoolManager(address(manager)),
+                poolKey,
+                IRiskEngine(address(riskEngine)),
+                bytes32("cwia-gas-bench")
+            );
+
+        // Deploy via beacon-backed factory
+        PanopticPoolV2 beaconPool = factoryV4.deployNewPool(
+            poolKey,
+            IRiskEngine(address(riskEngine)),
+            0
+        );
+        CollateralTrackerV2 beaconCt0 = beaconPool.collateralToken0();
+        CollateralTrackerV2 beaconCt1 = beaconPool.collateralToken1();
+
+        uint256[4] memory cwiaGas = _benchmarkFlows(alice, cwiaPool, cwiaCt0, cwiaCt1);
+        uint256[4] memory beaconGas = _benchmarkFlows(
+            makeAddr("benchUser2"),
+            beaconPool,
+            beaconCt0,
+            beaconCt1
+        );
+
+        emit log_named_uint("CWIA   deposit  gas", cwiaGas[0]);
+        emit log_named_uint("Beacon deposit  gas", beaconGas[0]);
+        emit log_named_int("Delta  deposit  gas", int256(beaconGas[0]) - int256(cwiaGas[0]));
+
+        emit log_named_uint("CWIA   mint     gas", cwiaGas[1]);
+        emit log_named_uint("Beacon mint     gas", beaconGas[1]);
+        emit log_named_int("Delta  mint     gas", int256(beaconGas[1]) - int256(cwiaGas[1]));
+
+        emit log_named_uint("CWIA   burn     gas", cwiaGas[2]);
+        emit log_named_uint("Beacon burn     gas", beaconGas[2]);
+        emit log_named_int("Delta  burn     gas", int256(beaconGas[2]) - int256(cwiaGas[2]));
+
+        emit log_named_uint("CWIA   withdraw gas", cwiaGas[3]);
+        emit log_named_uint("Beacon withdraw gas", beaconGas[3]);
+        emit log_named_int("Delta  withdraw gas", int256(beaconGas[3]) - int256(cwiaGas[3]));
+    }
+
+    function _benchmarkFlows(
+        address user,
+        PanopticPoolV2 pp,
+        CollateralTrackerV2 ct0,
+        CollateralTrackerV2 ct1
+    ) internal returns (uint256[4] memory g) {
+        token0.mint(user, 200 ether);
+        token1.mint(user, 200 ether);
+        vm.startPrank(user);
+        token0.approve(address(ct0), type(uint256).max);
+        token1.approve(address(ct1), type(uint256).max);
+
+        uint256 before = gasleft();
+        ct0.deposit(100 ether, user);
+        g[0] = before - gasleft();
+        ct1.deposit(100 ether, user);
+
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+        uint128[] memory posSizes = new uint128[](1);
+        posSizes[0] = 1 ether;
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+
+        before = gasleft();
+        pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        g[1] = before - gasleft();
+
+        before = gasleft();
+        pp.dispatch(posList, new TokenId[](0), new uint128[](1), tickLimits, false, 0);
+        g[2] = before - gasleft();
+
+        before = gasleft();
+        ct0.withdraw(10 ether, user, user);
+        g[3] = before - gasleft();
+        vm.stopPrank();
     }
 
     /*//////////////////////////////////////////////////////////////

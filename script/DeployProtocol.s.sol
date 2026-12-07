@@ -19,7 +19,7 @@ import {IUniswapV3Factory} from "univ3-core/interfaces/IUniswapV3Factory.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
-import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {PanopticBeacon} from "@contracts/proxies/PanopticBeacon.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -133,11 +133,11 @@ contract DeployProtocol is Script {
     ) internal {
         address beaconOwner = vm.envAddress("BEACON_OWNER");
         address collateralBeacon = address(
-            new UpgradeableBeacon(address(new CollateralTrackerV2()), beaconOwner)
+            new PanopticBeacon(address(new CollateralTrackerV2()), beaconOwner)
         );
 
         address poolV4Beacon = address(
-            new UpgradeableBeacon(
+            new PanopticBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
                 beaconOwner
             )
@@ -158,7 +158,7 @@ contract DeployProtocol is Script {
             10000
         );
         address poolV3Beacon = address(
-            new UpgradeableBeacon(
+            new PanopticBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
                 beaconOwner
             )

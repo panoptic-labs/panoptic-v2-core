@@ -189,6 +189,10 @@ contract PanopticFactoryV3 is FactoryNFT, Multicall {
             )
         );
 
+        // Register the pool and initialize both trackers BEFORE `newPoolContract.initialize()` (which
+        // performs external ERC20 `approve()` calls on the pool tokens). Both `initialize()` functions
+        // are permissionless and rely on atomic same-transaction initialization here so no caller or
+        // reentering token can deploy a duplicate pool or interact with uninitialized trackers.
         s_getPanopticPool[v3Pool][riskEngine] = newPoolContract;
 
         collateralTracker0.initialize();

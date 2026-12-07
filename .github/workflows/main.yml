@@ -60,3 +60,8 @@ jobs:
           forge --version
           forge build --sizes
         id: build_normal
+      - name: Check upgradeable storage layouts
+        shell: bash
+        run: |
+          diff -u storage-layout/PanopticPoolV2.txt <(forge inspect PanopticPoolV2 storage-layout)
+          diff -u storage-layout/CollateralTrackerV2.txt <(forge inspect CollateralTrackerV2 storage-layout)
