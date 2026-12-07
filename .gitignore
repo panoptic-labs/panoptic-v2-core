@@ -28,4 +28,5 @@ out
 docs
 safe-txns
 safe-txns-*
+deployment-info-beacon-*.json
 scratch
