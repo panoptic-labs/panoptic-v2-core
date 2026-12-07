@@ -3,7 +3,8 @@
     "UNIV4_POOL_MANAGER": "0x000000000004444c5dc75cB358380D2e3dE08A90",
     "GUARDIAN_ADMIN": "0xC3D385022d082Acd6b8744A85ad1766a01f522F7",
     "TREASURER": "0xD8c5EbfeEA9B35695e54FFe0AaF9cFC521C9190d",
-    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221"
+    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
+    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f"
   },
   "dataContracts": [
     {
@@ -166,12 +167,40 @@
       "links": ["InteractionHelper", "PanopticMath"],
       "constructorArgs": [["@SemiFungiblePositionManagerV4"], ["address"]]
     },
+    "CollateralTrackerBeacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@CollateralTrackerV2", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticPoolV4Beacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000b16788C787dA2303C8C5dE13941C",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1e5be8dd0b9110b03efb1159e",
+        "nonce": 17
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticPoolV2", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
     "PanopticFactoryV4": {
       "path": "./contracts/PanopticFactoryV4.sol",
       "deployment": {
-        "address": "0x0000000000000c51d0f8cf4bd9adE7191372a625",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a17ed9b7513869d100488e58a2",
-        "nonce": 17
+        "address": "0x000000000000012CE154Fcf812A95F5111a6A636",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1aed74f546cb2c502671da386",
+        "nonce": 9
       },
       "optimizeRuns": 9999999,
       "links": ["PanopticMath"],
@@ -179,8 +208,8 @@
         [
           "@SemiFungiblePositionManagerV4",
           "$UNIV4_POOL_MANAGER",
-          "@PanopticPoolV2",
-          "@CollateralTrackerV2",
+          "@PanopticPoolV4Beacon",
+          "@CollateralTrackerBeacon",
           "$MD_PROPERTIES",
           "$MD_INDICES",
           "$MD_POINTERS"

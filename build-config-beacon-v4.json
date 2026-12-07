@@ -1,0 +1,105 @@
+{
+  "env": {
+    "UNIV4_POOL_MANAGER": "0x000000000004444c5dc75cB358380D2e3dE08A90",
+    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f",
+    "SFPM_V4": "0x00000000000005C3287f136Ef5AF56c68Ea6849f",
+    "POOL_V4_IMPL": "0x000000000000135429F0DaCaB61639Bf6a63EbbC",
+    "COLLATERAL_IMPL": "0x0000000000001d9c38CA405A2e04420865A08A33"
+  },
+  "skipDataContractDeploy": true,
+  "dataContracts": [
+    {
+      "address": "0x0000000000001Ab7fFe789237c76dc00D3DD4e57",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1c8461cdf60b8f001ba0800fb",
+      "nonce": 12
+    },
+    {
+      "address": "0x0000000000002D8d91e89eCf009A972d4740c694",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1ed047358c36ded037ea55a3e",
+      "nonce": 30
+    },
+    {
+      "address": "0x0000000000002dE9B30f908AD171257aB30023df",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a10e5616825afef5019d7963d3",
+      "nonce": 27
+    },
+    {
+      "address": "0x0000000000002eA0f5D36a076D5570b400800dDd",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a143b45da357028301c483cbeb",
+      "nonce": 15
+    },
+    {
+      "address": "0x00000000000046C4Faaf5b9C6ef32295009050d4",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1d263ec1953bfef0013be9038",
+      "nonce": 6
+    },
+    {
+      "address": "0x00000000000049f100c3061e84D62D34Cbae777C",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1689152f23c045902982053c8",
+      "nonce": 7
+    },
+    {
+      "address": "0x0000000000005b4Ff0F09cbe5DfF259aCc00607a",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a182e1956d28b60302a25a6c8e",
+      "nonce": 14
+    }
+  ],
+  "externalLinks": {
+    "PanopticMath": {
+      "path": "./contracts/libraries/PanopticMath.sol",
+      "address": "0x000000000000334bbd65C195581cf59ECf315932"
+    }
+  },
+  "logicContracts": {
+    "CollateralTrackerBeacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["$COLLATERAL_IMPL", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticPoolV4Beacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000b16788C787dA2303C8C5dE13941C",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1e5be8dd0b9110b03efb1159e",
+        "nonce": 17
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["$POOL_V4_IMPL", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticFactoryV4": {
+      "path": "./contracts/PanopticFactoryV4.sol",
+      "deployment": {
+        "address": "0x000000000000012CE154Fcf812A95F5111a6A636",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1aed74f546cb2c502671da386",
+        "nonce": 9
+      },
+      "optimizeRuns": 9999999,
+      "links": ["PanopticMath"],
+      "constructorArgs": [
+        [
+          "$SFPM_V4",
+          "$UNIV4_POOL_MANAGER",
+          "@PanopticPoolV4Beacon",
+          "@CollateralTrackerBeacon",
+          "$MD_PROPERTIES",
+          "$MD_INDICES",
+          "$MD_POINTERS"
+        ],
+        ["address", "address", "address", "address", "bytes32[]", "uint256[][]", "uint256[][]"]
+      ]
+    }
+  }
+}

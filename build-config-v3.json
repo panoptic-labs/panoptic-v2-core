@@ -3,7 +3,8 @@
     "UNIV3_FACTORY": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
     "GUARDIAN_ADMIN": "0xC3D385022d082Acd6b8744A85ad1766a01f522F7",
     "TREASURER": "0xD8c5EbfeEA9B35695e54FFe0AaF9cFC521C9190d",
-    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221"
+    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
+    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f"
   },
   "dataContracts": [
     {
@@ -166,12 +167,40 @@
         ["address", "uint256", "uint256"]
       ]
     },
+    "CollateralTrackerBeacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@CollateralTrackerV2", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticPoolV3Beacon": {
+      "path": "./contracts/proxies/PanopticBeacon.sol",
+      "artifactName": "PanopticBeacon",
+      "deployment": {
+        "address": "0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a14fdf0dc7e16b230140ba8461",
+        "nonce": 5
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticPoolV2", "$BEACON_OWNER"],
+        ["address", "address"]
+      ]
+    },
     "PanopticFactoryV3": {
       "path": "./contracts/PanopticFactoryV3.sol",
       "deployment": {
-        "address": "0x0000000000000aDC9A108591e718F2aee963a2a7",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a186ee6a683f986701eaaa3933",
-        "nonce": 14
+        "address": "0x000000000000010Dd64d8fA43F47dCA1fC566C1d",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a154610bbd7d1957008fe78a3c",
+        "nonce": 11
       },
       "optimizeRuns": 9999999,
       "links": ["PanopticMath"],
@@ -179,8 +208,8 @@
         [
           "@SemiFungiblePositionManagerV3",
           "$UNIV3_FACTORY",
-          "@PanopticPoolV2",
-          "@CollateralTrackerV2",
+          "@PanopticPoolV3Beacon",
+          "@CollateralTrackerBeacon",
           "$MD_PROPERTIES",
           "$MD_INDICES",
           "$MD_POINTERS"

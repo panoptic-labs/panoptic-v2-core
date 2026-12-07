@@ -85,16 +85,63 @@ Generated outputs:
 ## Pool & CollateralTracker beacon proxies
 
 `PanopticFactoryV3` and `PanopticFactoryV4` deploy every `PanopticPool` (via `CREATE3`) and `CollateralTracker`
-(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to OpenZeppelin v5
-`UpgradeableBeacon` contracts:
+(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to `contracts/proxies/PanopticBeacon.sol`
+(an OpenZeppelin v5 `UpgradeableBeacon` wrapper):
 
-- `CollateralTrackerBeacon`: single shared `UpgradeableBeacon(collateralTrackerV2Impl, BEACON_OWNER)` used by both `PanopticFactoryV3` and `PanopticFactoryV4`.
-- `PanopticPoolV3Beacon`: `UpgradeableBeacon(panopticPoolV2V3Impl, BEACON_OWNER)` passed to `PanopticFactoryV3` (its implementation binds `SFPM_V3`).
-- `PanopticPoolV4Beacon`: `UpgradeableBeacon(panopticPoolV2V4Impl, BEACON_OWNER)` passed to `PanopticFactoryV4` (its implementation binds `SFPM_V4`).
+| Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_OWNER`)               |
+| :----------------------------------------- | :------------------------------------------- | :-------------------------------------------- | :------------------------------------------- |
+| `CollateralTrackerBeacon` (shared V3 & V4) | `0x000000000000b0Cdd214dBF1D4cA3Aa124c26336` | `CollateralTrackerV2` (`0x0000000000001d9c…`) | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
+| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000155f…`)   | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
+| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x0000000000001354…`)   | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
+| `PanopticFactoryV3` (beacon-backed)        | `0x000000000000010Dd64d8fA43F47dCA1fC566C1d` | —                                             | —                                            |
+| `PanopticFactoryV4` (beacon-backed)        | `0x000000000000012CE154Fcf812A95F5111a6A636` | —                                             | —                                            |
 
-`BEACON_OWNER` should be a `TimelockController` (e.g., $\ge 7$-day delay) so market makers have a deterministic exit
-window before any queued upgrade executes. Coordinated pool + collateral tracker upgrades are executed atomically via
-`TimelockController.executeBatch` calling `upgradeTo(newImpl)` on the relevant beacons.
+`BEACON_OWNER` starts as the multisig `0x365743389F3A18eC8EC1c2d8F62575370243400f` and should be transferred to a
+`TimelockController` (e.g., $\ge 7$-day delay) so market makers have a deterministic exit window before any queued
+upgrade executes. Coordinated pool + collateral tracker upgrades execute atomically via `TimelockController.executeBatch`.
+
+### Deploying beacons + new factories on already-deployed chains (Mainnet & Robinhood Chain)
+
+Use the delta configs (`build-config-beacon-v3.json` and `build-config-beacon-v4.json`), which deploy only the beacons
+and new factories while linking against the existing `PanopticMath`, `SFPM`, `dataContracts`, and implementations:
+
+```bash
+python3 build_release.py build-config-beacon-v3.json
+python3 build_release.py build-config-beacon-v4.json
+
+# Mainnet (chain id 1) — exclude CollateralTrackerBeacon from V4 batch since V3 deploys it
+python3 gen_safetx.py deployment-info-beacon-v3.json safe-txns-beacon-v3 --chain-id 1
+python3 gen_safetx.py deployment-info-beacon-v4.json safe-txns-beacon-v4 --chain-id 1 \
+  --exclude-addresses-from deployment-info-beacon-v3.json
+
+# Robinhood Chain (chain id 4663)
+python3 gen_safetx.py deployment-info-beacon-v3.json safe-txns-beacon-v3-robinhood --chain-id 4663
+python3 gen_safetx.py deployment-info-beacon-v4.json safe-txns-beacon-v4-robinhood --chain-id 4663 \
+  --exclude-addresses-from deployment-info-beacon-v3.json
+```
+
+### Deploying full protocol on new chains (per-chain Uniswap addresses)
+
+Because CREATE3 addresses depend only on `deployer + salt` (not constructor args), all Panoptic contracts land at the
+exact same addresses on every chain. Override `UNIV3_FACTORY` / `UNIV4_POOL_MANAGER` via `--env`:
+
+| Chain                              | `UNIV4_POOL_MANAGER`                         | `UNIV3_FACTORY`                              |
+| :--------------------------------- | :------------------------------------------- | :------------------------------------------- |
+| Ethereum Mainnet / Robinhood Chain | `0x000000000004444c5dc75cB358380D2e3dE08A90` | `0x1F98431c8aD98523631AE4a59f267346ea31F984` |
+| Arbitrum                           | `0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32` | `0x1F98431c8aD98523631AE4a59f267346ea31F984` |
+| Base                               | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | `0x33128a8fC17869897dcE68Ed026d694621f6FDfD` |
+| BNB Smart Chain                    | `0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF` | `0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7` |
+| Unichain                           | `0x1f98400000000000000000000000000000000004` | `0x1f98400000000000000000000000000000000003` |
+| Ink                                | `0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32` | `0x640887A9ba3A9C53Ed27D0F7e8246A4F933f3424` |
+
+Example (Base):
+
+```bash
+python3 build_release.py build-config-v3.json deployment-info-v3-base.json \
+  --env UNIV3_FACTORY=0x33128a8fC17869897dcE68Ed026d694621f6FDfD
+python3 build_release.py build-config-v4.json deployment-info-v4-base.json \
+  --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b
+```
 
 ## RiskEngine proxy
 

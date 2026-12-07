@@ -12,6 +12,8 @@ parser.add_argument("output", nargs="?", default=None, type=Path,
                     help="output deployment-info JSON path (default: derived from config name)")
 parser.add_argument("--dry-run", action="store_true",
                     help="print build summary without running external tools or writing files")
+parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="override config.env entry (repeatable, e.g. --env UNIV4_POOL_MANAGER=0x...)")
 args = parser.parse_args()
 
 CONFIG_PATH = args.config
@@ -99,6 +101,12 @@ print("\033[95mBuilding contracts...\033[0m" if not dry_run else "\033[95m--- DR
 with open(CONFIG_PATH, "r") as file:
     config = json.load(file)
 
+for item in args.env:
+    if "=" not in item:
+        raise ValueError(f"--env expects KEY=VALUE, got {item!r}")
+    k, v = item.split("=", 1)
+    config.setdefault("env", {})[k] = v
+
 # propagate metadata to environment
 if metadata is not None and config.get("dataContracts"):
     config["env"]["MD_PROPERTIES"] = list(
@@ -126,7 +134,7 @@ if metadata is not None and config.get("dataContracts"):
 
 deploymentInfo = {"dataContracts": [], "logicContracts": []}
 
-if metadata is not None and config.get("dataContracts"):
+if metadata is not None and config.get("dataContracts") and not config.get("skipDataContractDeploy"):
     for deployment, code in zip(config["dataContracts"], metadata["bytecodes"]):
         deploymentInfo["dataContracts"].append(
             {
@@ -176,16 +184,18 @@ for contract_name, options in config["logicContracts"].items():
 
     if "links" in options:
         for lib in options["links"]:
-            lib_options = config["logicContracts"][lib]
-            lib_artifact_name = lib_options.get("artifactName", lib)
+            if lib in config["logicContracts"]:
+                lib_options = config["logicContracts"][lib]
+                lib_path = lib_options["path"]
+                lib_artifact_name = lib_options.get("artifactName", lib)
+                lib_address = lib_options["deployment"]["address"]
+            else:
+                lib_options = config["externalLinks"][lib]
+                lib_path = lib_options["path"]
+                lib_artifact_name = lib_options.get("artifactName", lib)
+                lib_address = lib_options["address"]
             command.append("--libraries")
-            command.append(
-                lib_options["path"]
-                + ":"
-                + lib_artifact_name
-                + ":"
-                + lib_options["deployment"]["address"]
-            )
+            command.append(f"{lib_path}:{lib_artifact_name}:{lib_address}")
 
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
