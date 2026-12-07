@@ -82,6 +82,20 @@ Generated outputs:
 - `safe-txns-v3/`
 - `safe-txns-v4/`
 
+## Pool & CollateralTracker beacon proxies
+
+`PanopticFactoryV3` and `PanopticFactoryV4` deploy every `PanopticPool` (via `CREATE3`) and `CollateralTracker`
+(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to OpenZeppelin v5
+`UpgradeableBeacon` contracts:
+
+- `CollateralTrackerBeacon`: single shared `UpgradeableBeacon(collateralTrackerV2Impl, BEACON_OWNER)` used by both `PanopticFactoryV3` and `PanopticFactoryV4`.
+- `PanopticPoolV3Beacon`: `UpgradeableBeacon(panopticPoolV2V3Impl, BEACON_OWNER)` passed to `PanopticFactoryV3` (its implementation binds `SFPM_V3`).
+- `PanopticPoolV4Beacon`: `UpgradeableBeacon(panopticPoolV2V4Impl, BEACON_OWNER)` passed to `PanopticFactoryV4` (its implementation binds `SFPM_V4`).
+
+`BEACON_OWNER` should be a `TimelockController` (e.g., $\ge 7$-day delay) so market makers have a deterministic exit
+window before any queued upgrade executes. Coordinated pool + collateral tracker upgrades are executed atomically via
+`TimelockController.executeBatch` calling `upgradeTo(newImpl)` on the relevant beacons.
+
 ## RiskEngine proxy
 
 Every RiskEngine is deployed behind `contracts/RiskEngineProxy.sol`, an OpenZeppelin v5

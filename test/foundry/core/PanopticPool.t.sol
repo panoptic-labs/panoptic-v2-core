@@ -31,6 +31,7 @@ import {RiskEngineProxy} from "@contracts/RiskEngineProxy.sol";
 import {RiskEngineParams} from "../testUtils/RiskEngineParams.sol";
 import {IRiskEngine} from "@contracts/interfaces/IRiskEngine.sol";
 import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
 import {PositionUtils} from "../testUtils/PositionUtils.sol";
 import {UniPoolPriceMock} from "../testUtils/PriceMocks.sol";
@@ -708,8 +709,8 @@ contract PanopticPoolTest is PositionUtils {
         factory = new PanopticFactoryV4(
             sfpm,
             manager,
-            poolReference,
-            collateralReference,
+            address(new UpgradeableBeacon(poolReference, address(this))),
+            address(new UpgradeableBeacon(collateralReference, address(this))),
             new bytes32[](0),
             new uint256[][](0),
             new Pointer[][](0)

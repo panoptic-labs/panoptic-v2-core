@@ -63,6 +63,7 @@ import {RiskEngineV2} from "@contracts/RiskEngine.sol";
 import {RiskEngineParams} from "../../testUtils/RiskEngineParams.sol";
 import {IRiskEngine} from "@contracts/interfaces/IRiskEngine.sol";
 import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {IERC20Partial} from "@tokens/interfaces/IERC20Partial.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
 import {PanopticQuery} from "@helper/PanopticQuery.sol";
@@ -1519,8 +1520,8 @@ contract BonusInvariantsIntegration is Test, PositionUtils {
         factory = new PanopticFactoryV4(
             sfpm,
             manager,
-            poolReference,
-            collateralReference,
+            address(new UpgradeableBeacon(poolReference, address(this))),
+            address(new UpgradeableBeacon(collateralReference, address(this))),
             new bytes32[](0),
             new uint256[][](0),
             new Pointer[][](0)

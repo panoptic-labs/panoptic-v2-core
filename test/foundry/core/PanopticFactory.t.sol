@@ -39,6 +39,7 @@ import {V4RouterSimple} from "../testUtils/V4RouterSimple.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {Currency} from "v4-core/types/Currency.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 
 contract PanopticFactoryHarness is PanopticFactoryV4 {
     constructor(
@@ -62,7 +63,7 @@ contract PanopticFactoryHarness is PanopticFactoryV4 {
     {}
 
     function getPoolReference() external view returns (address) {
-        return POOL_REFERENCE;
+        return POOL_BEACON;
     }
 
     function create3Address(bytes32 salt) external view returns (address) {
@@ -273,8 +274,13 @@ contract PanopticFactoryTest is Test {
         panopticFactory = new PanopticFactoryHarness(
             sfpm,
             manager,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-            address(new CollateralTrackerV2()),
+            address(
+                new UpgradeableBeacon(
+                    address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
+                    address(this)
+                )
+            ),
+            address(new UpgradeableBeacon(address(new CollateralTrackerV2()), address(this))),
             props,
             indices,
             pointers

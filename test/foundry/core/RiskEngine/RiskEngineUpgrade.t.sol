@@ -11,6 +11,7 @@ import {SemiFungiblePositionManagerV4} from "@contracts/SemiFungiblePositionMana
 import {PanopticPoolV2} from "@contracts/PanopticPool.sol";
 import {CollateralTrackerV2} from "@contracts/CollateralTracker.sol";
 import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {PanopticGuardian} from "@contracts/PanopticGuardian.sol";
 import {BuilderFactory, BuilderWallet} from "@contracts/Builder.sol";
 import {Constants} from "@libraries/Constants.sol";
@@ -130,8 +131,13 @@ contract RiskEngineUpgradeTest is Test {
         PanopticFactoryV4 factory = new PanopticFactoryV4(
             sfpm,
             manager,
-            address(new UpgradePoolHarness(ISemiFungiblePositionManager(address(sfpm)))),
-            address(new CollateralTrackerV2()),
+            address(
+                new UpgradeableBeacon(
+                    address(new UpgradePoolHarness(ISemiFungiblePositionManager(address(sfpm)))),
+                    address(this)
+                )
+            ),
+            address(new UpgradeableBeacon(address(new CollateralTrackerV2()), address(this))),
             new bytes32[](0),
             new uint256[][](0),
             new Pointer[][](0)

@@ -19,6 +19,7 @@ import {IUniswapV3Factory} from "univ3-core/interfaces/IUniswapV3Factory.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -114,13 +115,38 @@ contract DeployProtocol is Script {
         // risk engine HIGH
         new RiskEngineV2(4_500_000, 2_250_000, 128, 5_000_000, 9_000_000);
         */
-        address collateralTracker = address(new CollateralTrackerV2());
+        _deployFactories(uniPoolManager, uniV3Factory, sfpm, props, indices, pointers);
 
+        //new PanopticHelper(ISemiFungiblePositionManager(address(sfpm)));
+
+        // factory.tokenURI(0x00c34C41289e6c433723542BB1Eba79c6919504EDD);
+        vm.stopBroadcast();
+    }
+
+    function _deployFactories(
+        IPoolManager uniPoolManager,
+        IUniswapV3Factory uniV3Factory,
+        SemiFungiblePositionManagerV4 sfpm,
+        bytes32[] memory props,
+        uint256[][] memory indices,
+        Pointer[][] memory pointers
+    ) internal {
+        address beaconOwner = vm.envAddress("BEACON_OWNER");
+        address collateralBeacon = address(
+            new UpgradeableBeacon(address(new CollateralTrackerV2()), beaconOwner)
+        );
+
+        address poolV4Beacon = address(
+            new UpgradeableBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
+                beaconOwner
+            )
+        );
         new PanopticFactoryV4(
             sfpm,
             uniPoolManager,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-            collateralTracker,
+            poolV4Beacon,
+            collateralBeacon,
             props,
             indices,
             pointers
@@ -131,21 +157,21 @@ contract DeployProtocol is Script {
             21 * 10 ** 20,
             10000
         );
-
+        address poolV3Beacon = address(
+            new UpgradeableBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
+                beaconOwner
+            )
+        );
         new PanopticFactoryV3(
             sfpmV3,
             uniV3Factory,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
-            collateralTracker,
+            poolV3Beacon,
+            collateralBeacon,
             props,
             indices,
             pointers
         );
-
-        //new PanopticHelper(ISemiFungiblePositionManager(address(sfpm)));
-
-        // factory.tokenURI(0x00c34C41289e6c433723542BB1Eba79c6919504EDD);
-        vm.stopBroadcast();
     }
 
     /// @dev Deploys each RiskEngine implementation behind its own RiskEngineProxy. Pools bind to the proxy

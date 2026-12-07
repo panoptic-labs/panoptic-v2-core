@@ -1,0 +1,743 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.24;
+
+import "forge-std/Test.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {CREATE3} from "solady/utils/CREATE3.sol";
+import {ClonesWithImmutableArgs} from "clones-with-immutable-args/ClonesWithImmutableArgs.sol";
+
+import {BeaconProxyWithImmutableArgs} from "@contracts/proxies/BeaconProxyWithImmutableArgs.sol";
+import {PanopticFactoryV3} from "@contracts/PanopticFactoryV3.sol";
+import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
+import {PanopticPoolV2} from "@contracts/PanopticPool.sol";
+import {CollateralTrackerV2} from "@contracts/CollateralTracker.sol";
+import {RiskEngineV2} from "@contracts/RiskEngine.sol";
+import {IRiskEngine} from "@contracts/interfaces/IRiskEngine.sol";
+import {ISemiFungiblePositionManager} from "@contracts/interfaces/ISemiFungiblePositionManager.sol";
+import {SemiFungiblePositionManagerV3} from "@contracts/SemiFungiblePositionManagerV3.sol";
+import {SemiFungiblePositionManagerV4} from "@contracts/SemiFungiblePositionManagerV4.sol";
+
+import {Errors} from "@libraries/Errors.sol";
+import {TokenId} from "@types/TokenId.sol";
+import {PositionBalance} from "@types/PositionBalance.sol";
+import {Pointer} from "@types/Pointer.sol";
+import {LeftRightUnsigned} from "@types/LeftRight.sol";
+import {RiskEngineParams} from "../testUtils/RiskEngineParams.sol";
+import {ERC20S} from "../testUtils/ERC20S.sol";
+import {V4RouterSimple} from "../testUtils/V4RouterSimple.sol";
+
+import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
+import {PoolManager} from "v4-core/PoolManager.sol";
+import {PoolKey} from "v4-core/types/PoolKey.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
+import {Currency} from "v4-core/types/Currency.sol";
+import {IHooks} from "v4-core/interfaces/IHooks.sol";
+import {IUniswapV3Factory} from "v3-core/interfaces/IUniswapV3Factory.sol";
+import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
+import {TickMath} from "v3-core/libraries/TickMath.sol";
+import {IERC20Partial} from "@tokens/interfaces/IERC20Partial.sol";
+
+/// @dev Trivial upgraded PanopticPool implementation preserving identical storage layout.
+contract PanopticPoolV2Upgraded is PanopticPoolV2 {
+    constructor(ISemiFungiblePositionManager _sfpm) PanopticPoolV2(_sfpm) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Trivial upgraded CollateralTracker implementation preserving identical storage layout.
+contract CollateralTrackerV2Upgraded is CollateralTrackerV2 {
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Helper exposing `ClonesWithImmutableArgs.addressOfClone3` from a given deployer context.
+contract CWIAAddressHelper {
+    function addressOfClone3(bytes32 salt) external view returns (address) {
+        return ClonesWithImmutableArgs.addressOfClone3(salt);
+    }
+}
+
+contract BeaconProxyTest is Test {
+    bytes32 internal constant ERC1967_BEACON_SLOT =
+        bytes32(uint256(keccak256("eip1967.proxy.beacon")) - 1);
+    uint160 internal constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
+    int24 internal constant TICK_SPACING = 10;
+
+    // Mainnet V3 constants (used by fork tests)
+    IUniswapV3Factory internal constant V3_FACTORY =
+        IUniswapV3Factory(0x1F98431c8aD98523631AE4a59f267346ea31F984);
+    IUniswapV3Pool internal constant USDC_WETH_5 =
+        IUniswapV3Pool(0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640);
+
+    address internal beaconOwner = makeAddr("beaconOwner");
+    address internal alice = makeAddr("beaconProxyTestUser");
+    address internal attacker = makeAddr("attacker");
+
+    // V4 local fixtures
+    PoolManager internal manager;
+    V4RouterSimple internal routerV4;
+    SemiFungiblePositionManagerV4 internal sfpmV4;
+    UpgradeableBeacon internal poolV4Beacon;
+    UpgradeableBeacon internal collateralBeacon;
+    PanopticFactoryV4 internal factoryV4;
+    RiskEngineV2 internal riskEngine;
+
+    ERC20S internal token0;
+    ERC20S internal token1;
+    PoolKey internal poolKey;
+
+    function setUp() public {
+        manager = new PoolManager(address(0));
+        routerV4 = new V4RouterSimple(IPoolManager(address(manager)));
+        sfpmV4 = new SemiFungiblePositionManagerV4(
+            IPoolManager(address(manager)),
+            10 ** 13,
+            10 ** 13,
+            0
+        );
+
+        address poolV4Impl = address(
+            new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address collateralImpl = address(new CollateralTrackerV2());
+
+        poolV4Beacon = new UpgradeableBeacon(poolV4Impl, beaconOwner);
+        collateralBeacon = new UpgradeableBeacon(collateralImpl, beaconOwner);
+
+        factoryV4 = new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(poolV4Beacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        riskEngine = new RiskEngineV2(
+            address(0),
+            address(0),
+            bytes32(0),
+            RiskEngineParams.blueChip(10_000_000, 10_000_000)
+        );
+
+        ERC20S a = new ERC20S("Token A", "TKA", 18);
+        ERC20S b = new ERC20S("Token B", "TKB", 18);
+        (token0, token1) = address(a) < address(b) ? (a, b) : (b, a);
+
+        poolKey = PoolKey(
+            Currency.wrap(address(token0)),
+            Currency.wrap(address(token1)),
+            500,
+            TICK_SPACING,
+            IHooks(address(0))
+        );
+        manager.initialize(poolKey, SQRT_PRICE_1_1);
+
+        // Seed V4 pool liquidity for swaps/mints
+        token0.mint(address(this), 1_000_000 ether);
+        token1.mint(address(this), 1_000_000 ether);
+        token0.approve(address(routerV4), type(uint256).max);
+        token1.approve(address(routerV4), type(uint256).max);
+        routerV4.modifyLiquidity(address(0), poolKey, -600, 600, 10_000 ether);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                       1. BYTE-FOR-BYTE GETTER PARITY
+    //////////////////////////////////////////////////////////////*/
+
+    function test_GetterParity_CollateralTracker_V3AndV4AndNativeETH() public {
+        address fakePool = makeAddr("fakePool");
+        address fakeToken1 = makeAddr("fakeToken1");
+        uint24 extremeFee = 1_000_000; // 100%
+
+        // V4 native ETH (underlying = address(0), token0 = address(0), non-zero poolManager)
+        CollateralTrackerV2 ctV4 = CollateralTrackerV2(
+            address(
+                new BeaconProxyWithImmutableArgs(
+                    address(collateralBeacon),
+                    abi.encodePacked(
+                        fakePool,
+                        true,
+                        address(0),
+                        address(0),
+                        fakeToken1,
+                        address(riskEngine),
+                        address(manager),
+                        extremeFee
+                    )
+                )
+            )
+        );
+
+        assertEq(address(ctV4.panopticPool()), fakePool);
+        assertEq(ctV4.asset(), address(0));
+        assertEq(address(ctV4.poolManager()), address(manager));
+
+        // V3 tracker (poolManager = address(0), underlyingIsToken0 = false)
+        CollateralTrackerV2 ctV3 = CollateralTrackerV2(
+            address(
+                new BeaconProxyWithImmutableArgs(
+                    address(collateralBeacon),
+                    abi.encodePacked(
+                        fakePool,
+                        false,
+                        address(token1),
+                        address(token0),
+                        address(token1),
+                        address(riskEngine),
+                        address(0),
+                        uint24(10000)
+                    )
+                )
+            )
+        );
+
+        assertEq(address(ctV3.panopticPool()), fakePool);
+        assertEq(ctV3.asset(), address(token1));
+        assertEq(address(ctV3.poolManager()), address(0));
+    }
+
+    function test_GetterParity_PanopticPoolV3_Exact32BytePoolKey() public {
+        address fakeCt0 = makeAddr("ct0");
+        address fakeCt1 = makeAddr("ct1");
+        address fakeV3Pool = makeAddr("v3Pool");
+        uint64 poolId = (uint64(uint16(uint24(int24(200)))) << 48) | uint64(0x123456789abc);
+
+        PanopticPoolV2 ppV3 = PanopticPoolV2(
+            address(
+                new BeaconProxyWithImmutableArgs(
+                    address(poolV4Beacon),
+                    abi.encodePacked(
+                        fakeCt0,
+                        fakeCt1,
+                        address(riskEngine),
+                        address(0),
+                        poolId,
+                        abi.encode(fakeV3Pool)
+                    )
+                )
+            )
+        );
+
+        assertEq(address(ppV3.collateralToken0()), fakeCt0);
+        assertEq(address(ppV3.collateralToken1()), fakeCt1);
+        assertEq(address(ppV3.riskEngine()), address(riskEngine));
+        assertEq(ppV3.poolManager(), address(0));
+        assertEq(ppV3.poolId(), poolId);
+        assertEq(ppV3.tickSpacing(), 200);
+        assertEq(ppV3.poolKey().length, 32, "V3 poolKey must be exactly 32 bytes");
+        assertEq(ppV3.poolKey(), abi.encode(fakeV3Pool));
+    }
+
+    function test_GetterParity_PanopticPoolV4_NativeETHAndNonZeroHooks() public {
+        address fakeCt0 = makeAddr("ct0");
+        address fakeCt1 = makeAddr("ct1");
+        address fakeHooks = makeAddr("hooks");
+        int24 extremeTickSpacing = 32767;
+        uint24 extremeFee = 1_000_000;
+        uint64 poolId = (uint64(uint16(uint24(extremeTickSpacing))) << 48) | uint64(0xdeadbeef1234);
+
+        PoolKey memory nativeKey = PoolKey(
+            Currency.wrap(address(0)), // native ETH
+            Currency.wrap(address(token1)),
+            extremeFee,
+            extremeTickSpacing,
+            IHooks(fakeHooks)
+        );
+
+        PanopticPoolV2 ppV4 = PanopticPoolV2(
+            address(
+                new BeaconProxyWithImmutableArgs(
+                    address(poolV4Beacon),
+                    abi.encodePacked(
+                        fakeCt0,
+                        fakeCt1,
+                        address(riskEngine),
+                        address(manager),
+                        poolId,
+                        abi.encode(nativeKey)
+                    )
+                )
+            )
+        );
+
+        assertEq(address(ppV4.collateralToken0()), fakeCt0);
+        assertEq(address(ppV4.collateralToken1()), fakeCt1);
+        assertEq(address(ppV4.riskEngine()), address(riskEngine));
+        assertEq(ppV4.poolManager(), address(manager));
+        assertEq(ppV4.poolId(), poolId);
+        assertEq(ppV4.tickSpacing(), extremeTickSpacing);
+        assertEq(ppV4.poolKey().length, 160, "V4 poolKey must be exactly 160 bytes");
+        assertEq(ppV4.poolKey(), abi.encode(nativeKey));
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                        2. CONSTRUCTOR GUARDRAILS
+    //////////////////////////////////////////////////////////////*/
+
+    function test_Guardrails_InvalidArgsLengthReverts() public {
+        vm.expectRevert(Errors.LengthMismatch.selector);
+        new BeaconProxyWithImmutableArgs(address(poolV4Beacon), "");
+
+        bytes memory tooLong = new bytes(255);
+        vm.expectRevert(Errors.LengthMismatch.selector);
+        new BeaconProxyWithImmutableArgs(address(poolV4Beacon), tooLong);
+    }
+
+    function test_Guardrails_ZeroOrNonContractBeaconReverts() public {
+        bytes memory validArgs = new bytes(120);
+
+        vm.expectRevert();
+        new BeaconProxyWithImmutableArgs(address(0), validArgs);
+
+        address eoa = makeAddr("eoa");
+        vm.expectRevert();
+        new BeaconProxyWithImmutableArgs(eoa, validArgs);
+    }
+
+    function test_Guardrails_FactoryZeroBeaconReverts() public {
+        vm.expectRevert(Errors.ZeroAddress.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(0),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        vm.expectRevert(Errors.ZeroAddress.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(poolV4Beacon),
+            address(0),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+    }
+
+    function test_Guardrails_PlainETHTransferReverts() public {
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        (bool ok, ) = address(pp).call{value: 1 ether}("");
+        assertFalse(ok, "plain ETH transfer with empty calldata must revert");
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                        3. ERC-1967 BEACON SLOT
+    //////////////////////////////////////////////////////////////*/
+
+    function test_ERC1967BeaconSlot_V4PoolAndTrackers() public {
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+
+        assertEq(
+            vm.load(address(pp), ERC1967_BEACON_SLOT),
+            bytes32(uint256(uint160(address(poolV4Beacon))))
+        );
+        assertEq(
+            vm.load(address(ct0), ERC1967_BEACON_SLOT),
+            bytes32(uint256(uint160(address(collateralBeacon))))
+        );
+        assertEq(
+            vm.load(address(ct1), ERC1967_BEACON_SLOT),
+            bytes32(uint256(uint160(address(collateralBeacon))))
+        );
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                       4. MULTICALL RE-ENTRY TEST
+    //////////////////////////////////////////////////////////////*/
+
+    function test_MulticallReEntry_V4() public {
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+
+        _fundAndDeposit(alice, ct0, ct1, 100 ether);
+
+        TokenId tokenId = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = tokenId;
+        uint128[] memory posSizes = new uint128[](1);
+        posSizes[0] = 1 ether;
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(
+            PanopticPoolV2.dispatch,
+            (posList, posList, posSizes, tickLimits, false, 0)
+        );
+        calls[1] = abi.encodeCall(PanopticPoolV2.assertMinCollateralValues, (0, 0));
+
+        vm.prank(alice);
+        pp.multicall(calls);
+
+        (, , PositionBalance[] memory posBalances, , ) = pp.getFullPositionsData(
+            alice,
+            false,
+            posList
+        );
+        assertEq(posBalances[0].positionSize(), 1 ether, "position must be minted via multicall");
+        assertEq(address(pp.collateralToken0()), address(ct0));
+        assertEq(address(pp.collateralToken1()), address(ct1));
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                  5. LIVE UPGRADE END-TO-END (V4 + NATIVE ETH)
+    //////////////////////////////////////////////////////////////*/
+
+    function test_LiveUpgrade_V4_PreservesStateAndUpgradesLogic() public {
+        // Use a native-ETH pool (currency0 = address(0)) to also exercise payable fallback
+        PoolKey memory nativeKey = PoolKey(
+            Currency.wrap(address(0)),
+            Currency.wrap(address(token1)),
+            500,
+            TICK_SPACING,
+            IHooks(address(0))
+        );
+        manager.initialize(nativeKey, SQRT_PRICE_1_1);
+
+        uint256 gasBeforeDeploy = gasleft();
+        PanopticPoolV2 pp = factoryV4.deployNewPool(nativeKey, IRiskEngine(address(riskEngine)), 0);
+        uint256 deployGas = gasBeforeDeploy - gasleft();
+        emit log_named_uint("V4 deployNewPool gas (beacon proxy)", deployGas);
+
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+
+        // Deposit native ETH + ERC20
+        vm.deal(alice, 200 ether);
+        token1.mint(alice, 200 ether);
+        vm.startPrank(alice);
+        {
+            uint256 gasBeforeDeposit = gasleft();
+            ct0.deposit{value: 100 ether}(100 ether, alice);
+            emit log_named_uint(
+                "V4 native ETH deposit gas (beacon proxy)",
+                gasBeforeDeposit - gasleft()
+            );
+        }
+
+        token1.approve(address(ct1), type(uint256).max);
+        ct1.deposit(100 ether, alice);
+
+        // Mint an option position
+        TokenId tokenId = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = tokenId;
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        {
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 1 ether;
+            uint256 gasBeforeDispatch = gasleft();
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+            emit log_named_uint(
+                "V4 dispatch mint gas (beacon proxy)",
+                gasBeforeDispatch - gasleft()
+            );
+        }
+        vm.stopPrank();
+
+        // Snapshot pre-upgrade state
+        uint256 shares0Before = ct0.balanceOf(alice);
+        uint256 shares1Before = ct1.balanceOf(alice);
+        uint256 posBeforeRaw;
+        {
+            (, , PositionBalance[] memory posBefore, , ) = pp.getFullPositionsData(
+                alice,
+                false,
+                posList
+            );
+            assertEq(posBefore[0].positionSize(), 1 ether);
+            posBeforeRaw = PositionBalance.unwrap(posBefore[0]);
+        }
+        bytes32 oracleBefore = vm.load(address(pp), bytes32(uint256(0)));
+
+        // Non-owner cannot upgrade either beacon + owner upgrades both beacons
+        {
+            address newPoolImpl = address(
+                new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+            );
+            address newCtImpl = address(new CollateralTrackerV2Upgraded());
+
+            vm.prank(attacker);
+            vm.expectRevert(
+                abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, attacker)
+            );
+            poolV4Beacon.upgradeTo(newPoolImpl);
+
+            vm.prank(attacker);
+            vm.expectRevert(
+                abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, attacker)
+            );
+            collateralBeacon.upgradeTo(newCtImpl);
+
+            vm.startPrank(beaconOwner);
+            poolV4Beacon.upgradeTo(newPoolImpl);
+            collateralBeacon.upgradeTo(newCtImpl);
+            vm.stopPrank();
+        }
+
+        // Verify upgraded logic is active
+        assertEq(PanopticPoolV2Upgraded(address(pp)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct0)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct1)).version(), 2);
+
+        // Verify all storage and CWIA immutable args are 100% intact
+        assertEq(ct0.balanceOf(alice), shares0Before);
+        assertEq(ct1.balanceOf(alice), shares1Before);
+        assertEq(vm.load(address(pp), bytes32(uint256(0))), oracleBefore);
+        {
+            (, , PositionBalance[] memory posAfter, , ) = pp.getFullPositionsData(
+                alice,
+                false,
+                posList
+            );
+            assertEq(PositionBalance.unwrap(posAfter[0]), posBeforeRaw);
+        }
+        assertEq(address(pp.collateralToken0()), address(ct0));
+        assertEq(address(pp.collateralToken1()), address(ct1));
+        assertEq(pp.poolKey(), abi.encode(nativeKey));
+
+        // Verify post-upgrade burn + withdraw succeed
+        vm.startPrank(alice);
+        {
+            TokenId[] memory emptyFinal = new TokenId[](0);
+            uint128[] memory zeroSizes = new uint128[](1);
+            zeroSizes[0] = 0;
+            pp.dispatch(posList, emptyFinal, zeroSizes, tickLimits, false, 0);
+            assertEq(pp.numberOfLegs(alice), 0);
+
+            uint256 ethBefore = alice.balance;
+            ct0.withdraw(10 ether, alice, alice);
+            assertEq(alice.balance, ethBefore + 10 ether);
+        }
+        vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                      6. CREATE3 VANITY MINING PARITY
+    //////////////////////////////////////////////////////////////*/
+
+    function test_CREATE3VanityMiningParity_V4() public {
+        (uint96 bestSalt, uint256 highestRarity) = factoryV4.minePoolAddress(
+            alice,
+            poolKey,
+            address(riskEngine),
+            0,
+            256,
+            2
+        );
+        assertGe(highestRarity, 1);
+
+        bytes32 salt32 = bytes32(
+            abi.encodePacked(
+                uint80(uint160(alice) >> 80),
+                uint40(uint256(PoolId.unwrap(poolKey.toId())) >> 120),
+                uint40(uint160(address(riskEngine)) >> 120),
+                bestSalt
+            )
+        );
+
+        address predictedSolady = CREATE3.getDeployed(salt32, address(factoryV4));
+
+        // Verify parity with ClonesWithImmutableArgs.addressOfClone3
+        CWIAAddressHelper helper = new CWIAAddressHelper();
+        // Compare both formulas directly from the same deployer (`helper`)
+        assertEq(
+            helper.addressOfClone3(salt32),
+            CREATE3.getDeployed(salt32, address(helper)),
+            "Solady CREATE3 must match CWIA addressOfClone3"
+        );
+
+        vm.prank(alice);
+        PanopticPoolV2 deployed = factoryV4.deployNewPool(
+            poolKey,
+            IRiskEngine(address(riskEngine)),
+            bestSalt
+        );
+        assertEq(address(deployed), predictedSolady, "deployed pool must match predicted CREATE3");
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                    7. LIVE UPGRADE & MULTICALL (V3 FORK)
+    //////////////////////////////////////////////////////////////*/
+
+    function test_V3_EndToEnd_BeaconUpgrade_Multicall_And_CREATE3() public {
+        // Only run when a mainnet fork is active (V3 factory has code)
+        if (address(V3_FACTORY).code.length == 0) return;
+
+        SemiFungiblePositionManagerV3 sfpmV3 = new SemiFungiblePositionManagerV3(
+            V3_FACTORY,
+            10 ** 13,
+            0
+        );
+        UpgradeableBeacon poolV3Beacon = new UpgradeableBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
+            beaconOwner
+        );
+        PanopticFactoryV3 factoryV3 = new PanopticFactoryV3(
+            sfpmV3,
+            V3_FACTORY,
+            address(poolV3Beacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        address t0 = USDC_WETH_5.token0();
+        address t1 = USDC_WETH_5.token1();
+        uint24 fee = USDC_WETH_5.fee();
+
+        (uint96 bestSalt, ) = factoryV3.minePoolAddress(
+            alice,
+            address(USDC_WETH_5),
+            address(riskEngine),
+            0,
+            64,
+            1
+        );
+        bytes32 salt32 = bytes32(
+            abi.encodePacked(
+                uint80(uint160(alice) >> 80),
+                uint40(uint160(address(USDC_WETH_5)) >> 120),
+                uint40(uint160(address(riskEngine)) >> 120),
+                bestSalt
+            )
+        );
+        address predicted = CREATE3.getDeployed(salt32, address(factoryV3));
+
+        vm.prank(alice);
+        PanopticPoolV2 ppV3 = factoryV3.deployNewPool(
+            t0,
+            t1,
+            fee,
+            IRiskEngine(address(riskEngine)),
+            bestSalt
+        );
+        assertEq(address(ppV3), predicted);
+        assertEq(
+            vm.load(address(ppV3), ERC1967_BEACON_SLOT),
+            bytes32(uint256(uint160(address(poolV3Beacon))))
+        );
+        assertEq(ppV3.poolKey().length, 32);
+        assertEq(ppV3.poolKey(), abi.encode(USDC_WETH_5));
+
+        // Deposit & multicall mint on V3
+        {
+            CollateralTrackerV2 ct0 = ppV3.collateralToken0();
+            CollateralTrackerV2 ct1 = ppV3.collateralToken1();
+            deal(t0, alice, 1_000_000e6);
+            deal(t1, alice, 100 ether);
+            vm.startPrank(alice);
+            IERC20Partial(t0).approve(address(ct0), type(uint256).max);
+            IERC20Partial(t1).approve(address(ct1), type(uint256).max);
+            ct0.deposit(500_000e6, alice);
+            ct1.deposit(50 ether, alice);
+            vm.stopPrank();
+        }
+
+        TokenId[] memory posList = new TokenId[](1);
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        {
+            (, int24 currentTick, , , , , ) = USDC_WETH_5.slot0();
+            int24 ts = ppV3.tickSpacing();
+            int24 strike = (currentTick / ts) * ts;
+            posList[0] = TokenId.wrap(0).addPoolId(ppV3.poolId()).addLeg(
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                strike,
+                2
+            );
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 1e6;
+
+            bytes[] memory calls = new bytes[](2);
+            calls[0] = abi.encodeCall(
+                PanopticPoolV2.dispatch,
+                (posList, posList, posSizes, tickLimits, false, 0)
+            );
+            calls[1] = abi.encodeCall(PanopticPoolV2.assertMinCollateralValues, (0, 0));
+            vm.prank(alice);
+            ppV3.multicall(calls);
+        }
+
+        uint256 posBeforeRaw;
+        {
+            (, , PositionBalance[] memory posBefore, , ) = ppV3.getFullPositionsData(
+                alice,
+                false,
+                posList
+            );
+            assertEq(posBefore[0].positionSize(), 1e6);
+            posBeforeRaw = PositionBalance.unwrap(posBefore[0]);
+        }
+
+        // Upgrade V3 pool beacon
+        address newPoolV3Impl = address(
+            new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV3)))
+        );
+        vm.prank(beaconOwner);
+        poolV3Beacon.upgradeTo(newPoolV3Impl);
+
+        assertEq(PanopticPoolV2Upgraded(address(ppV3)).version(), 2);
+        {
+            (, , PositionBalance[] memory posAfter, , ) = ppV3.getFullPositionsData(
+                alice,
+                false,
+                posList
+            );
+            assertEq(PositionBalance.unwrap(posAfter[0]), posBeforeRaw);
+        }
+
+        // Burn post-upgrade
+        vm.startPrank(alice);
+        TokenId[] memory emptyFinal = new TokenId[](0);
+        uint128[] memory zeroSizes = new uint128[](1);
+        zeroSizes[0] = 0;
+        ppV3.dispatch(posList, emptyFinal, zeroSizes, tickLimits, false, 0);
+        assertEq(ppV3.numberOfLegs(alice), 0);
+        vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                                HELPERS
+    //////////////////////////////////////////////////////////////*/
+
+    function _fundAndDeposit(
+        address user,
+        CollateralTrackerV2 ct0,
+        CollateralTrackerV2 ct1,
+        uint256 amount
+    ) internal {
+        token0.mint(user, amount);
+        token1.mint(user, amount);
+        vm.startPrank(user);
+        token0.approve(address(ct0), type(uint256).max);
+        token1.approve(address(ct1), type(uint256).max);
+        ct0.deposit(amount, user);
+        ct1.deposit(amount, user);
+        vm.stopPrank();
+    }
+}

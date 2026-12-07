@@ -9,6 +9,7 @@ import {RiskEngineV2} from "@contracts/RiskEngine.sol";
 import {RiskEngineParams} from "../testUtils/RiskEngineParams.sol";
 import {IRiskEngine} from "@contracts/interfaces/IRiskEngine.sol";
 import {PanopticFactoryV3} from "@contracts/PanopticFactoryV3.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {IERC20Partial} from "@tokens/interfaces/IERC20Partial.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
 import {ISwapRouter} from "v3-periphery/interfaces/ISwapRouter.sol";
@@ -344,8 +345,8 @@ contract Misctest is Test, PositionUtils {
         factory = new PanopticFactoryV3(
             sfpm,
             V3FACTORY,
-            poolReference,
-            collateralReference,
+            address(new UpgradeableBeacon(poolReference, address(this))),
+            address(new UpgradeableBeacon(collateralReference, address(this))),
             new bytes32[](0),
             new uint256[][](0),
             new Pointer[][](0)
