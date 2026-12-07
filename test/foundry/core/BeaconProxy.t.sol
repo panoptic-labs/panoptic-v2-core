@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {CREATE3} from "solady/utils/CREATE3.sol";
@@ -750,6 +751,128 @@ contract BeaconProxyTest is Test {
         ppV3.dispatch(posList, emptyFinal, zeroSizes, tickLimits, false, 0);
         assertEq(ppV3.numberOfLegs(alice), 0);
         vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+              8. TIMELOCK CONTROLLER ATOMIC BATCH UPGRADE
+    //////////////////////////////////////////////////////////////*/
+
+    function test_TimelockController_AtomicBatchUpgrade_And_Cancel() public {
+        TimelockController timelock;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = beaconOwner;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0); // open execution once delay elapses
+            timelock = new TimelockController(7 days, proposers, executors, address(0));
+        }
+
+        // Transfer both beacons' ownership to the TimelockController
+        vm.startPrank(beaconOwner);
+        poolV4Beacon.transferOwnership(address(timelock));
+        collateralBeacon.transferOwnership(address(timelock));
+        vm.stopPrank();
+
+        assertEq(poolV4Beacon.owner(), address(timelock));
+        assertEq(collateralBeacon.owner(), address(timelock));
+
+        // Deploy pool, deposit collateral, and mint an active position
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+        _fundAndDeposit(alice, ct0, ct1, 100 ether);
+
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        {
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 1 ether;
+            vm.prank(alice);
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        }
+
+        uint256 shares0Before = ct0.balanceOf(alice);
+        address newPoolImpl = address(
+            new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address newCtImpl = address(new CollateralTrackerV2Upgraded());
+
+        // Direct upgradeTo by former owner or attacker must revert
+        vm.prank(beaconOwner);
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, beaconOwner)
+        );
+        poolV4Beacon.upgradeTo(newPoolImpl);
+
+        vm.prank(attacker);
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, attacker)
+        );
+        collateralBeacon.upgradeTo(newCtImpl);
+
+        // Schedule, test early-execution revert, cancel, re-schedule, and execute atomic batch
+        {
+            address[] memory targets = new address[](2);
+            targets[0] = address(poolV4Beacon);
+            targets[1] = address(collateralBeacon);
+            uint256[] memory values = new uint256[](2);
+            bytes[] memory payloads = new bytes[](2);
+            payloads[0] = abi.encodeCall(UpgradeableBeacon.upgradeTo, (newPoolImpl));
+            payloads[1] = abi.encodeCall(UpgradeableBeacon.upgradeTo, (newCtImpl));
+
+            // Non-proposer cannot schedule
+            vm.prank(attacker);
+            vm.expectRevert();
+            timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32("v2"), 7 days);
+
+            // Proposer schedules atomic batch with 7-day delay
+            bytes32 salt1 = bytes32("v2-upgrade-cancel");
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(targets, values, payloads, bytes32(0), salt1, 7 days);
+
+            // Executing before delay elapses must revert
+            vm.warp(block.timestamp + 7 days - 1);
+            vm.expectRevert();
+            timelock.executeBatch(targets, values, payloads, bytes32(0), salt1);
+
+            // Proposer cancels the queued batch; execution after delay must still revert
+            bytes32 opId = timelock.hashOperationBatch(
+                targets,
+                values,
+                payloads,
+                bytes32(0),
+                salt1
+            );
+            vm.prank(beaconOwner);
+            timelock.cancel(opId);
+            vm.warp(block.timestamp + 2);
+            vm.expectRevert();
+            timelock.executeBatch(targets, values, payloads, bytes32(0), salt1);
+
+            // Re-schedule with a fresh salt, wait full 7-day delay, and execute from an unprivileged address
+            bytes32 salt2 = bytes32("v2-upgrade-exec");
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(targets, values, payloads, bytes32(0), salt2, 7 days);
+
+            vm.warp(block.timestamp + 7 days);
+            vm.prank(alice);
+            timelock.executeBatch(targets, values, payloads, bytes32(0), salt2);
+        }
+
+        // Verify both beacons and all live proxies upgraded atomically with state intact
+        assertEq(poolV4Beacon.implementation(), newPoolImpl);
+        assertEq(collateralBeacon.implementation(), newCtImpl);
+        assertEq(PanopticPoolV2Upgraded(address(pp)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct0)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct1)).version(), 2);
+        assertEq(ct0.balanceOf(alice), shares0Before);
+
+        // Verify post-upgrade burn succeeds
+        vm.prank(alice);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](1), tickLimits, false, 0);
+        assertEq(pp.numberOfLegs(alice), 0);
     }
 
     /*//////////////////////////////////////////////////////////////

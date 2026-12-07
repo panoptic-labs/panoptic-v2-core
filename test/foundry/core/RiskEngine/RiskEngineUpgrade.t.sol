@@ -12,6 +12,8 @@ import {PanopticPoolV2} from "@contracts/PanopticPool.sol";
 import {CollateralTrackerV2} from "@contracts/CollateralTracker.sol";
 import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {PanopticGuardian} from "@contracts/PanopticGuardian.sol";
 import {BuilderFactory, BuilderWallet} from "@contracts/Builder.sol";
 import {Constants} from "@libraries/Constants.sol";
@@ -857,6 +859,90 @@ contract RiskEngineUpgradeTest is Test {
         _closeEverything();
         (, bytes32[] memory writes) = vm.accesses(address(proxy));
         assertEq(writes.length, 0, "engine wrote to proxy storage");
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                    TIMELOCK CONTROLLER GOVERNANCE
+    //////////////////////////////////////////////////////////////*/
+
+    /// @dev Transferring ProxyAdmin ownership to a 7-day TimelockController enforces the delay on RiskEngine
+    /// upgrades, supports cancellation before execution, and preserves live pool state across the upgrade.
+    function test_timelockController_enforcesDelayAndUpgradesRiskEngine() public {
+        TimelockController timelock;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = multisig;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0); // open execution once delay elapses
+            timelock = new TimelockController(7 days, proposers, executors, address(0));
+        }
+
+        vm.prank(multisig);
+        proxyAdmin.transferOwnership(address(timelock));
+        assertEq(proxyAdmin.owner(), address(timelock));
+
+        address newImpl;
+        {
+            RiskEngineParameters memory p = RiskEngineParams.blueChip();
+            p.crossBuffer0 = 8_500_000;
+            newImpl = address(_newImpl(p));
+        }
+
+        bytes memory payload = abi.encodeCall(
+            ProxyAdmin.upgradeAndCall,
+            (ITransparentUpgradeableProxy(address(proxy)), newImpl, "")
+        );
+
+        // Direct upgrade by former owner (multisig) must now revert
+        vm.prank(multisig);
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, multisig)
+        );
+        proxyAdmin.upgradeAndCall(ITransparentUpgradeableProxy(address(proxy)), newImpl, "");
+
+        // Non-proposer cannot schedule
+        vm.prank(SELLER);
+        vm.expectRevert();
+        timelock.schedule(address(proxyAdmin), 0, payload, bytes32(0), bytes32("re-v2"), 7 days);
+
+        // Multisig schedules upgrade; early execution must revert; cancel blocks execution
+        {
+            bytes32 saltCancel = bytes32("re-v2-cancel");
+            vm.prank(multisig);
+            timelock.schedule(address(proxyAdmin), 0, payload, bytes32(0), saltCancel, 7 days);
+
+            vm.warp(block.timestamp + 7 days - 1);
+            vm.expectRevert();
+            timelock.execute(address(proxyAdmin), 0, payload, bytes32(0), saltCancel);
+
+            bytes32 opId = timelock.hashOperation(
+                address(proxyAdmin),
+                0,
+                payload,
+                bytes32(0),
+                saltCancel
+            );
+            vm.prank(multisig);
+            timelock.cancel(opId);
+            vm.warp(block.timestamp + 2);
+            vm.expectRevert();
+            timelock.execute(address(proxyAdmin), 0, payload, bytes32(0), saltCancel);
+        }
+
+        // Re-schedule, wait 7 days, and execute from an unprivileged address
+        {
+            bytes32 saltExec = bytes32("re-v2-exec");
+            vm.prank(multisig);
+            timelock.schedule(address(proxyAdmin), 0, payload, bytes32(0), saltExec, 7 days);
+
+            vm.warp(block.timestamp + 7 days);
+            vm.prank(SELLER);
+            timelock.execute(address(proxyAdmin), 0, payload, bytes32(0), saltExec);
+        }
+
+        assertEq(_impl(), newImpl, "implementation slot updated via timelock");
+        assertEq(re.CROSS_BUFFER_0(), 8_500_000, "new risk engine params active");
+        _closeEverything();
     }
 
     /// @dev `vegoid` is baked into the SFPM pool id of every pool; an implementation reporting another value is
