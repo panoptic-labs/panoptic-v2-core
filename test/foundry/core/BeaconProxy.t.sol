@@ -24,7 +24,7 @@ import {Errors} from "@libraries/Errors.sol";
 import {TokenId} from "@types/TokenId.sol";
 import {PositionBalance} from "@types/PositionBalance.sol";
 import {Pointer} from "@types/Pointer.sol";
-import {LeftRightUnsigned} from "@types/LeftRight.sol";
+import {LeftRightUnsigned, LeftRightSigned} from "@types/LeftRight.sol";
 import {RiskEngineParams} from "../testUtils/RiskEngineParams.sol";
 import {ERC20S} from "../testUtils/ERC20S.sol";
 import {V4RouterSimple} from "../testUtils/V4RouterSimple.sol";
@@ -53,6 +53,15 @@ contract PanopticPoolV2Upgraded is PanopticPoolV2 {
 contract CollateralTrackerV2Upgraded is CollateralTrackerV2 {
     function version() external pure returns (uint256) {
         return 2;
+    }
+}
+
+/// @dev Bricked implementation that reverts on every call (simulates a broken upgrade).
+contract BrickedImplementation {
+    error Bricked();
+
+    fallback() external payable {
+        revert Bricked();
     }
 }
 
@@ -1166,6 +1175,221 @@ contract BeaconProxyTest is Test {
         ct0.withdraw(10 ether, user, user);
         g[3] = before - gasleft();
         vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      11. MULTI-POSITION INDEPENDENT UPGRADE PARITY (POOL & TRACKER)
+    //////////////////////////////////////////////////////////////*/
+
+    function test_MultiPositionUpgradeParity_PoolThenTrackerIndependently() public {
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+        _fundAndDeposit(alice, ct0, ct1, 500 ether);
+
+        (TokenId[] memory posList, int24[3][] memory tickLimits) = _mintMultiPositions(pp, alice);
+
+        // Advance time & poke oracle so oracle/interest state is non-trivial
+        vm.warp(block.timestamp + 1 hours);
+        vm.roll(block.number + 300);
+        pp.pokeOracle();
+
+        bytes memory snapBefore = _snapshotAccountState(pp, ct0, ct1, alice, posList);
+        assertEq(pp.numberOfLegs(alice), 4);
+
+        // 1) Upgrade ONLY PanopticPool beacon
+        address newPoolImpl = address(
+            new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        vm.prank(beaconOwner);
+        poolV4Beacon.upgradeTo(newPoolImpl);
+
+        assertEq(PanopticPoolV2Upgraded(address(pp)).version(), 2);
+        assertEq(
+            _snapshotAccountState(pp, ct0, ct1, alice, posList),
+            snapBefore,
+            "state must be byte-for-byte identical after pool-only upgrade"
+        );
+
+        // 2) Upgrade ONLY CollateralTracker beacon
+        address newCtImpl = address(new CollateralTrackerV2Upgraded());
+        vm.prank(beaconOwner);
+        collateralBeacon.upgradeTo(newCtImpl);
+
+        assertEq(CollateralTrackerV2Upgraded(address(ct0)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct1)).version(), 2);
+        assertEq(
+            _snapshotAccountState(pp, ct0, ct1, alice, posList),
+            snapBefore,
+            "state must be byte-for-byte identical after tracker-only upgrade"
+        );
+
+        // 3) Close all 3 positions and withdraw collateral cleanly post-upgrade
+        vm.startPrank(alice);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](3), tickLimits, false, 0);
+        assertEq(pp.numberOfLegs(alice), 0);
+
+        uint256 t0Before = token0.balanceOf(alice);
+        uint256 t1Before = token1.balanceOf(alice);
+        ct0.withdraw(50 ether, alice, alice);
+        ct1.withdraw(50 ether, alice, alice);
+        assertEq(token0.balanceOf(alice), t0Before + 50 ether);
+        assertEq(token1.balanceOf(alice), t1Before + 50 ether);
+        vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+       12. BRICKED UPGRADE LOCKS POOL -> FOLLOW-UP UPGRADE RECOVERS
+    //////////////////////////////////////////////////////////////*/
+
+    function test_BadUpgradeBricksSystem_FollowUpUpgradeRecovers() public {
+        PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        CollateralTrackerV2 ct0 = pp.collateralToken0();
+        CollateralTrackerV2 ct1 = pp.collateralToken1();
+        _fundAndDeposit(alice, ct0, ct1, 200 ether);
+
+        uint64 pid = pp.poolId();
+        TokenId[] memory posList = new TokenId[](2);
+        posList[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, -100, 4);
+        posList[1] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 1, 0, 100, 4);
+
+        int24[3][] memory tickLimits = new int24[3][](2);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        tickLimits[1] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+
+        {
+            uint128[] memory posSizes = new uint128[](2);
+            posSizes[0] = 1 ether;
+            posSizes[1] = 1 ether;
+            vm.prank(alice);
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        }
+
+        bytes memory snapBefore = _snapshotAccountState(pp, ct0, ct1, alice, posList);
+
+        // 1) Bad upgrade bricks PanopticPool beacon -> Alice cannot dispatch or withdraw
+        address bricked = address(new BrickedImplementation());
+        vm.prank(beaconOwner);
+        poolV4Beacon.upgradeTo(bricked);
+
+        vm.startPrank(alice);
+        vm.expectRevert(BrickedImplementation.Bricked.selector);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](2), tickLimits, false, 0);
+
+        vm.expectRevert(BrickedImplementation.Bricked.selector);
+        pp.getFullPositionsData(alice, true, posList);
+
+        // CollateralTracker.withdraw queries panopticPool.numberOfLegs(), so Alice is locked out
+        vm.expectRevert(BrickedImplementation.Bricked.selector);
+        ct0.withdraw(10 ether, alice, alice);
+        vm.stopPrank();
+
+        // 2) Bad upgrade bricks CollateralTracker beacon too -> deposit/withdraw/balanceOf all revert
+        vm.prank(beaconOwner);
+        collateralBeacon.upgradeTo(bricked);
+
+        vm.startPrank(alice);
+        vm.expectRevert(BrickedImplementation.Bricked.selector);
+        ct0.balanceOf(alice);
+
+        vm.expectRevert(BrickedImplementation.Bricked.selector);
+        ct0.deposit(1 ether, alice);
+        vm.stopPrank();
+
+        // 3) Follow-up recovery upgrade restores working implementations on both beacons
+        address fixedPoolImpl = address(
+            new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address fixedCtImpl = address(new CollateralTrackerV2Upgraded());
+        vm.startPrank(beaconOwner);
+        poolV4Beacon.upgradeTo(fixedPoolImpl);
+        collateralBeacon.upgradeTo(fixedCtImpl);
+        vm.stopPrank();
+
+        // State is 100% preserved and Alice can close all positions and withdraw freely
+        assertEq(PanopticPoolV2Upgraded(address(pp)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ct0)).version(), 2);
+        assertEq(
+            _snapshotAccountState(pp, ct0, ct1, alice, posList),
+            snapBefore,
+            "state must be fully preserved after recovery from bricked upgrade"
+        );
+
+        vm.startPrank(alice);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](2), tickLimits, false, 0);
+        assertEq(pp.numberOfLegs(alice), 0);
+
+        uint256 t0Before = token0.balanceOf(alice);
+        ct0.withdraw(50 ether, alice, alice);
+        assertEq(token0.balanceOf(alice), t0Before + 50 ether);
+        vm.stopPrank();
+    }
+
+    function _mintMultiPositions(
+        PanopticPoolV2 pp,
+        address user
+    ) internal returns (TokenId[] memory posList, int24[3][] memory tickLimits) {
+        uint64 pid = pp.poolId();
+        posList = new TokenId[](3);
+        posList[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, -100, 4);
+        posList[1] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 1, 0, 100, 4);
+        TokenId s = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, -200, 4);
+        posList[2] = s.addLeg(1, 1, 0, 0, 1, 1, 200, 4);
+
+        tickLimits = new int24[3][](3);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        tickLimits[1] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+        tickLimits[2] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(0)];
+
+        uint128[] memory posSizes = new uint128[](3);
+        posSizes[0] = 1 ether;
+        posSizes[1] = 2 ether;
+        posSizes[2] = 1.5 ether;
+
+        vm.prank(user);
+        pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+    }
+
+    function _snapshotAccountState(
+        PanopticPoolV2 pp,
+        CollateralTrackerV2 ct0,
+        CollateralTrackerV2 ct1,
+        address user,
+        TokenId[] memory posList
+    ) internal view returns (bytes memory) {
+        bytes memory part1;
+        {
+            (
+                LeftRightUnsigned shortPrem,
+                LeftRightUnsigned longPrem,
+                PositionBalance[] memory balances,
+                LeftRightUnsigned[] memory reqs,
+                LeftRightSigned[] memory netPremia
+            ) = pp.getFullPositionsData(user, true, posList);
+            part1 = abi.encode(shortPrem, longPrem, balances, reqs, netPremia);
+        }
+
+        bytes memory part2;
+        {
+            (uint256 assets0, uint256 assets1) = pp.getAssetsOf(user);
+            part2 = abi.encode(
+                pp.numberOfLegs(user),
+                assets0,
+                assets1,
+                vm.load(address(pp), bytes32(uint256(0)))
+            );
+        }
+
+        bytes memory part3 = abi.encode(
+            ct0.balanceOf(user),
+            ct1.balanceOf(user),
+            ct0.totalSupply(),
+            ct1.totalSupply(),
+            ct0.totalAssets(),
+            ct1.totalAssets()
+        );
+
+        return abi.encode(part1, part2, part3);
     }
 
     /*//////////////////////////////////////////////////////////////
