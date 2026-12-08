@@ -1891,7 +1891,11 @@ contract BeaconProxyTest is Test {
                 expSalt
             );
             uint256 expiredAt = timelock.getTimestamp(expId) + timelock.GRACE_PERIOD();
+            assertFalse(timelock.isOperationExpired(expId));
+            vm.warp(expiredAt);
+            assertFalse(timelock.isOperationExpired(expId));
             vm.warp(expiredAt + 1);
+            assertTrue(timelock.isOperationExpired(expId));
             vm.expectRevert(
                 abi.encodeWithSelector(PanopticTimelock.OperationExpired.selector, expId, expiredAt)
             );

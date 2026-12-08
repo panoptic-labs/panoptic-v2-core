@@ -93,11 +93,17 @@ contract PanopticTimelock is TimelockController {
         super.executeBatch(targets, values, payloads, predecessor, salt);
     }
 
+    /// @notice Returns true if `id` is a scheduled operation whose execution grace period has elapsed.
+    function isOperationExpired(bytes32 id) public view returns (bool) {
+        uint256 ts = getTimestamp(id);
+        // TimelockController uses 0 for Unset and 1 (_DONE_TIMESTAMP) for Done.
+        return ts > 1 && block.timestamp > ts && block.timestamp - ts > GRACE_PERIOD;
+    }
+
     /// @dev Reverts if a scheduled operation has passed `readyTimestamp + GRACE_PERIOD`.
     function _checkNotExpired(bytes32 id) internal view {
         uint256 ts = getTimestamp(id);
-        // TimelockController uses 0 for Unset and 1 (_DONE_TIMESTAMP) for Done.
-        if (ts > 1 && block.timestamp > ts + GRACE_PERIOD) {
+        if (ts > 1 && block.timestamp > ts && block.timestamp - ts > GRACE_PERIOD) {
             revert OperationExpired(id, ts + GRACE_PERIOD);
         }
     }
