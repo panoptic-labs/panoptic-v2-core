@@ -67,6 +67,59 @@ contract BrickedImplementation {
     }
 }
 
+/// @dev Malformed implementation returning 64 bytes for SFPM().
+contract MalformedSFPMReturnImpl {
+    function SFPM() external pure returns (address, address) {
+        return (address(1), address(2));
+    }
+}
+
+/// @dev Spoofed tracker returning maxDeposit == type(uint104).max but reverting on borrowIndex().
+contract PartialTrackerOnlyMaxDeposit {
+    function maxDeposit(address) external pure returns (uint256) {
+        return type(uint104).max;
+    }
+}
+
+/// @dev Spoofed tracker returning borrowIndex() == 0 but wrong maxDeposit().
+contract PartialTrackerOnlyBorrowIndex {
+    function maxDeposit(address) external pure returns (uint256) {
+        return 1;
+    }
+
+    function borrowIndex() external pure returns (uint80) {
+        return 0;
+    }
+}
+
+/// @dev Spoofed tracker exposing both tracker markers AND a non-zero SFPM().
+contract SpoofedTrackerWithSFPM {
+    function SFPM() external pure returns (address) {
+        return address(0xBEEF);
+    }
+
+    function maxDeposit(address) external pure returns (uint256) {
+        return type(uint104).max;
+    }
+
+    function borrowIndex() external pure returns (uint80) {
+        return 0;
+    }
+}
+
+/// @dev Malformed beacon returning a configurable (zero or EOA) implementation address.
+contract MalformedBeacon {
+    address public immutable IMPL;
+
+    constructor(address _impl) {
+        IMPL = _impl;
+    }
+
+    function implementation() external view returns (address) {
+        return IMPL;
+    }
+}
+
 /// @dev Helper exposing `ClonesWithImmutableArgs.addressOfClone3` from a given deployer context.
 contract CWIAAddressHelper {
     function addressOfClone3(bytes32 salt) external view returns (address) {
@@ -2302,6 +2355,279 @@ contract BeaconProxyTest is Test {
                 "native ETH withdrawal from Market C must succeed"
             );
         }
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      21. PARTIAL TIMELOCK BATCH FAILURE ROLLS BACK ATOMICALLY
+    //////////////////////////////////////////////////////////////*/
+
+    function test_TimelockBatch_PartialFailureRollsBackAtomically() public {
+        address[] memory proposers = new address[](1);
+        proposers[0] = beaconOwner;
+        address[] memory executors = new address[](1);
+        executors[0] = address(0);
+        PanopticTimelock timelock = new PanopticTimelock(7 days, proposers, executors, address(0));
+
+        address initPoolImpl = address(
+            new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address initCtImpl = address(new CollateralTrackerV2());
+        PanopticBeacon poolBeacon = new PanopticBeacon(initPoolImpl, address(timelock));
+        PanopticBeacon ctBeacon = new PanopticBeacon(initCtImpl, address(timelock));
+
+        // Call 0 is valid (poolBeacon -> newV4PoolImpl), Call 1 is invalid (ctBeacon -> newV4PoolImpl)
+        address newV4PoolImpl = address(
+            new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address[] memory targets = new address[](2);
+        targets[0] = address(poolBeacon);
+        targets[1] = address(ctBeacon);
+        uint256[] memory values = new uint256[](2);
+        bytes[] memory payloads = new bytes[](2);
+        payloads[0] = abi.encodeCall(
+            PanopticBeacon.upgradeToWithCodehash,
+            (newV4PoolImpl, newV4PoolImpl.codehash)
+        );
+        payloads[1] = abi.encodeCall(
+            PanopticBeacon.upgradeToWithCodehash,
+            (newV4PoolImpl, newV4PoolImpl.codehash)
+        );
+
+        vm.prank(beaconOwner);
+        timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32("partial"), 7 days);
+
+        vm.warp(block.timestamp + 7 days);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                newV4PoolImpl
+            )
+        );
+        timelock.executeBatch(targets, values, payloads, bytes32(0), bytes32("partial"));
+
+        // Neither beacon may be upgraded when the batch reverts
+        assertEq(
+            poolBeacon.implementation(),
+            initPoolImpl,
+            "poolBeacon must roll back when second batch call fails"
+        );
+        assertEq(
+            ctBeacon.implementation(),
+            initCtImpl,
+            "ctBeacon must remain on initial implementation"
+        );
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      22. MALFORMED / SPOOFED IMPLEMENTATIONS & MALFORMED BEACONS
+    //////////////////////////////////////////////////////////////*/
+
+    function test_MalformedContracts_SpoofedImplsAndMalformedBeacons() public {
+        address poolImpl = address(
+            new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+        );
+        address ctImpl = address(new CollateralTrackerV2());
+        PanopticBeacon poolBeacon = new PanopticBeacon(poolImpl, beaconOwner);
+        PanopticBeacon ctBeacon = new PanopticBeacon(ctImpl, beaconOwner);
+
+        address malformedSfpm = address(new MalformedSFPMReturnImpl());
+        address onlyMaxDep = address(new PartialTrackerOnlyMaxDeposit());
+        address onlyBorrow = address(new PartialTrackerOnlyBorrowIndex());
+        address spoofedWithSfpm = address(new SpoofedTrackerWithSFPM());
+
+        // Constructor rejects partial/malformed tracker contracts
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                malformedSfpm
+            )
+        );
+        new PanopticBeacon(malformedSfpm, beaconOwner);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                onlyMaxDep
+            )
+        );
+        new PanopticBeacon(onlyMaxDep, beaconOwner);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                onlyBorrow
+            )
+        );
+        new PanopticBeacon(onlyBorrow, beaconOwner);
+
+        // Pool beacon rejects 64-byte SFPM() return and partial trackers
+        vm.startPrank(beaconOwner);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconSFPMMismatch.selector,
+                malformedSfpm,
+                address(sfpmV4),
+                address(0)
+            )
+        );
+        poolBeacon.upgradeToWithCodehash(malformedSfpm, malformedSfpm.codehash);
+
+        // Tracker beacon rejects malformed SFPM, partial markers, and spoofed tracker exposing SFPM()
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                malformedSfpm
+            )
+        );
+        ctBeacon.upgradeToWithCodehash(malformedSfpm, malformedSfpm.codehash);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                onlyMaxDep
+            )
+        );
+        ctBeacon.upgradeToWithCodehash(onlyMaxDep, onlyMaxDep.codehash);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                onlyBorrow
+            )
+        );
+        ctBeacon.upgradeToWithCodehash(onlyBorrow, onlyBorrow.codehash);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                spoofedWithSfpm
+            )
+        );
+        ctBeacon.upgradeToWithCodehash(spoofedWithSfpm, spoofedWithSfpm.codehash);
+        vm.stopPrank();
+
+        // Malformed beacons (returning address(0) or an EOA) are rejected by BeaconProxyWithImmutableArgs
+        address zeroImplBeacon = address(new MalformedBeacon(address(0)));
+        address eoaImplBeacon = address(new MalformedBeacon(makeAddr("eoaImpl")));
+        bytes memory validArgs = new bytes(120);
+
+        vm.expectRevert();
+        new BeaconProxyWithImmutableArgs(zeroImplBeacon, validArgs);
+
+        vm.expectRevert();
+        new BeaconProxyWithImmutableArgs(eoaImplBeacon, validArgs);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      23. PERMANENT OSSIFICATION (RENOUNCE OWNERSHIP VIA TIMELOCK)
+    //////////////////////////////////////////////////////////////*/
+
+    function test_Timelock_PermanentOssification_RenounceOwnership() public {
+        PanopticTimelock timelock;
+        PanopticBeacon poolBeacon;
+        PanopticBeacon ctBeacon;
+        PanopticPoolV2 pp;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = beaconOwner;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0);
+            timelock = new PanopticTimelock(7 days, proposers, executors, address(0));
+
+            poolBeacon = new PanopticBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
+                address(timelock)
+            );
+            ctBeacon = new PanopticBeacon(address(new CollateralTrackerV2()), address(timelock));
+            PanopticFactoryV4 fac = new PanopticFactoryV4(
+                sfpmV4,
+                IPoolManager(address(manager)),
+                address(poolBeacon),
+                address(ctBeacon),
+                new bytes32[](0),
+                new uint256[][](0),
+                new Pointer[][](0)
+            );
+            pp = fac.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        }
+
+        _fundAndDeposit(alice, pp.collateralToken0(), pp.collateralToken1(), 100 ether);
+
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+        {
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 1 ether;
+            vm.prank(alice);
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        }
+
+        // Schedule & execute permanent ossification (renounceOwnership) on both beacons
+        {
+            address[] memory targets = new address[](2);
+            targets[0] = address(poolBeacon);
+            targets[1] = address(ctBeacon);
+            uint256[] memory values = new uint256[](2);
+            bytes[] memory payloads = new bytes[](2);
+            payloads[0] = abi.encodeCall(Ownable.renounceOwnership, ());
+            payloads[1] = abi.encodeCall(Ownable.renounceOwnership, ());
+
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(
+                targets,
+                values,
+                payloads,
+                bytes32(0),
+                bytes32("ossify"),
+                7 days
+            );
+
+            vm.warp(block.timestamp + 7 days);
+            timelock.executeBatch(targets, values, payloads, bytes32(0), bytes32("ossify"));
+        }
+
+        assertEq(poolBeacon.owner(), address(0));
+        assertEq(poolBeacon.pendingOwner(), address(0));
+        assertEq(ctBeacon.owner(), address(0));
+        assertEq(ctBeacon.pendingOwner(), address(0));
+
+        // Any future upgrade attempt via timelock permanently fails
+        {
+            address newPoolImpl = address(
+                new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+            );
+            bytes memory upPayload = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (newPoolImpl, newPoolImpl.codehash)
+            );
+            vm.prank(beaconOwner);
+            timelock.schedule(
+                address(poolBeacon),
+                0,
+                upPayload,
+                bytes32(0),
+                bytes32("post-ossify"),
+                7 days
+            );
+
+            vm.warp(block.timestamp + 7 days);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    Ownable.OwnableUnauthorizedAccount.selector,
+                    address(timelock)
+                )
+            );
+            timelock.execute(address(poolBeacon), 0, upPayload, bytes32(0), bytes32("post-ossify"));
+        }
+
+        // Pools & trackers remain permanently functional after ossification
+        vm.startPrank(alice);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](1), tickLimits, false, 0);
+        assertEq(pp.numberOfLegs(alice), 0);
+        pp.collateralToken0().withdraw(25 ether, alice, alice);
+        vm.stopPrank();
     }
 
     function _mintMultiPositions(
