@@ -146,6 +146,12 @@ python3 build_release.py build-config-v3.json deployment-info-v3-base.json \
   --env UNIV3_FACTORY=0x33128a8fC17869897dcE68Ed026d694621f6FDfD
 python3 build_release.py build-config-v4.json deployment-info-v4-base.json \
   --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b
+
+# Pass the same --env overrides when verifying on Base (chain id 8453):
+python3 script/verify_etherscan.py build-config-v3.json --chain-id 8453 \
+  --env UNIV3_FACTORY=0x33128a8fC17869897dcE68Ed026d694621f6FDfD --etherscan-api-key $ETHERSCAN_API_KEY
+python3 script/verify_etherscan.py build-config-v4.json --chain-id 8453 \
+  --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b --etherscan-api-key $ETHERSCAN_API_KEY
 ```
 
 ### Deploying TimelockControllers (7-day Beacons & 3-day RiskEngine)
@@ -181,7 +187,15 @@ ETHERSCAN_API_KEY=... python3 script/verify_etherscan_v2.py --beacon-proxy <POOL
 ### Upgrading `PanopticBeacon`s via `gen_upgrade_safetx.py`
 
 In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. Because
-`PanopticTimelock` blocks blind upgrades, execute `deploy.json` **before** `schedule.json`:
+`PanopticTimelock` blocks blind upgrades, **deployment (`deploy.json`) must always execute before scheduling (`schedule.json`)**:
+
+- **Two-pass (recommended when `upgrades[].codehash` is omitted)**:
+  1. Run `gen_upgrade_safetx.py generate ...` into a fresh output directory — writes `deploy.json` and exits until the new implementation is deployed on-chain.
+  2. Execute `deploy.json` from the deploying Safe.
+  3. Re-run the exact same `gen_upgrade_safetx.py generate ... --rpc-url $RPC_URL` command — reads the live `codehash` on-chain and writes `schedule.json` and `execute.json`.
+- **Single-pass (when a verified `upgrades[].codehash` is supplied in the config)**:
+  1. Run `gen_upgrade_safetx.py generate ...` once to emit `deploy.json`, `schedule.json`, and `execute.json`.
+  2. Execute `deploy.json` first, then `schedule.json`, then `execute.json` after the 7-day delay.
 
 ```bash
 python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json \
@@ -393,12 +407,12 @@ python3 gen_upgrade_safetx.py generate build-config-RiskEngineXStocks-upgrade.js
   --rpc-url $ROBINHOOD_RPC_URL
 ```
 
-A `TimelockController` owns the `ProxyAdmin` (later setup):
+A `TimelockController` owns the `ProxyAdmin` (e.g., `RiskEngineTimelock` with 3-day `259200`s delay; verify with `cast call $TIMELOCK "getMinDelay()(uint256)" --rpc-url $RPC_URL`):
 
 ```bash
 python3 gen_upgrade_safetx.py generate build-config-RiskEngine-upgrade.json \
   deployment-info-RiskEngine-upgrade.json safe-txns-upgrade \
-  --timelock $TIMELOCK --delay 172800 --rpc-url $RPC_URL
+  --timelock $TIMELOCK --delay 259200 --rpc-url $RPC_URL
 ```
 
 Writes three files, each one Safe transaction:

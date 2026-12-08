@@ -66,20 +66,25 @@ def _abi_encode(types, values):
     return result.stdout.strip()
 
 
+def _resolve_arg(config, val):
+    if isinstance(val, str):
+        if val.startswith("@"):
+            return config["logicContracts"][val[1:]]["deployment"]["address"]
+        if val.startswith("$"):
+            return config["env"][val[1:]]
+        return val
+    if isinstance(val, list):
+        return [_resolve_arg(config, item) for item in val]
+    return val
+
+
 def _resolve_constructor_args(config, options):
-    """Resolve @ and $ references in constructor args and ABI-encode them."""
+    """Resolve @ and $ references recursively in constructor args and ABI-encode them."""
     if "constructorArgs" not in options:
         return None
 
-    values = list(options["constructorArgs"][0])
+    values = _resolve_arg(config, list(options["constructorArgs"][0]))
     types = options["constructorArgs"][1]
-
-    for i, arg in enumerate(values):
-        if isinstance(arg, str):
-            if arg.startswith("@"):
-                values[i] = config["logicContracts"][arg[1:]]["deployment"]["address"]
-            elif arg.startswith("$"):
-                values[i] = config["env"][arg[1:]]
 
     return _abi_encode(types, values)
 
@@ -93,9 +98,16 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="print commands without running them")
     parser.add_argument("--contracts", nargs="*", default=None,
                         help="only verify these contract names (default: all)")
+    parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                        help="override config.env entry (repeatable, e.g. --env UNIV4_POOL_MANAGER=0x...)")
     args = parser.parse_args()
 
     config = json.loads(args.config.read_text())
+    for item in args.env:
+        if "=" not in item:
+            sys.exit(f"ERROR: --env expects KEY=VALUE, got {item!r}")
+        k, v = item.split("=", 1)
+        config.setdefault("env", {})[k] = v
 
     # Load metadata for MD_* env vars if needed
     metadata_path = Path("metadata/out/MetadataPackage.json")
@@ -146,11 +158,16 @@ def main():
 
         if "links" in options:
             for lib in options["links"]:
-                lib_options = config["logicContracts"][lib]
+                if lib in config["logicContracts"]:
+                    lib_options = config["logicContracts"][lib]
+                    lib_address = lib_options["deployment"]["address"]
+                else:
+                    lib_options = config["externalLinks"][lib]
+                    lib_address = lib_options["address"]
                 lib_artifact_name = lib_options.get("artifactName", lib)
                 command.append("--libraries")
                 command.append(
-                    f"{lib_options['path']}:{lib_artifact_name}:{lib_options['deployment']['address']}"
+                    f"{lib_options['path']}:{lib_artifact_name}:{lib_address}"
                 )
 
         if "constructorArgs" in options:

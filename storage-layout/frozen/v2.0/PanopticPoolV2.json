@@ -8,7 +8,8 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "inplace",
-      "type": "OraclePack"
+      "type": "OraclePack",
+      "typeKey": "t_userDefinedValueType(OraclePack)"
     },
     {
       "label": "s_options",
@@ -16,7 +17,8 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "mapping",
-      "type": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))"
+      "type": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))",
+      "typeKey": "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage))"
     },
     {
       "label": "s_grossPremiumLast",
@@ -24,7 +26,8 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "mapping",
-      "type": "mapping(bytes32 => LeftRightUnsigned)"
+      "type": "mapping(bytes32 => LeftRightUnsigned)",
+      "typeKey": "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))"
     },
     {
       "label": "s_settledTokens",
@@ -32,7 +35,8 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "mapping",
-      "type": "mapping(bytes32 => LeftRightUnsigned)"
+      "type": "mapping(bytes32 => LeftRightUnsigned)",
+      "typeKey": "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))"
     },
     {
       "label": "s_positionBalance",
@@ -40,7 +44,8 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "mapping",
-      "type": "mapping(address => mapping(TokenId => PositionBalance))"
+      "type": "mapping(address => mapping(TokenId => PositionBalance))",
+      "typeKey": "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance)))"
     },
     {
       "label": "s_positionsHash",
@@ -48,7 +53,93 @@
       "offset": 0,
       "bytes": 32,
       "encoding": "mapping",
-      "type": "mapping(address => uint256)"
+      "type": "mapping(address => uint256)",
+      "typeKey": "t_mapping(t_address,t_uint256)"
     }
-  ]
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": 20
+    },
+    "t_array(t_userDefinedValueType(LeftRightUnsigned))_storage": {
+      "encoding": "inplace",
+      "label": "LeftRightUnsigned[4]",
+      "numberOfBytes": 128,
+      "base": "t_userDefinedValueType(LeftRightUnsigned)"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": 32
+    },
+    "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage))": {
+      "encoding": "mapping",
+      "label": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage)"
+    },
+    "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance)))": {
+      "encoding": "mapping",
+      "label": "mapping(address => mapping(TokenId => PositionBalance))",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance))"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))": {
+      "encoding": "mapping",
+      "label": "mapping(bytes32 => LeftRightUnsigned)",
+      "numberOfBytes": 32,
+      "key": "t_bytes32",
+      "value": "t_userDefinedValueType(LeftRightUnsigned)"
+    },
+    "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage)": {
+      "encoding": "mapping",
+      "label": "mapping(TokenId => LeftRightUnsigned[4])",
+      "numberOfBytes": 32,
+      "key": "t_userDefinedValueType(TokenId)",
+      "value": "t_array(t_userDefinedValueType(LeftRightUnsigned))_storage"
+    },
+    "t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance))": {
+      "encoding": "mapping",
+      "label": "mapping(TokenId => PositionBalance)",
+      "numberOfBytes": 32,
+      "key": "t_userDefinedValueType(TokenId)",
+      "value": "t_userDefinedValueType(PositionBalance)"
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(LeftRightUnsigned)": {
+      "encoding": "inplace",
+      "label": "LeftRightUnsigned",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(OraclePack)": {
+      "encoding": "inplace",
+      "label": "OraclePack",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(PositionBalance)": {
+      "encoding": "inplace",
+      "label": "PositionBalance",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(TokenId)": {
+      "encoding": "inplace",
+      "label": "TokenId",
+      "numberOfBytes": 32
+    }
+  }
 }

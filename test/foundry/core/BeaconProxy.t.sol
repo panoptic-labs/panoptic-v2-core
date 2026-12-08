@@ -26,6 +26,7 @@ import {Errors} from "@libraries/Errors.sol";
 import {TokenId} from "@types/TokenId.sol";
 import {PositionBalance} from "@types/PositionBalance.sol";
 import {Pointer} from "@types/Pointer.sol";
+import {OraclePack} from "@types/OraclePack.sol";
 import {LeftRightUnsigned, LeftRightSigned} from "@types/LeftRight.sol";
 import {RiskEngineParams} from "../testUtils/RiskEngineParams.sol";
 import {ERC20S} from "../testUtils/ERC20S.sol";
@@ -117,6 +118,38 @@ contract MalformedBeacon {
 
     function implementation() external view returns (address) {
         return IMPL;
+    }
+}
+
+/// @dev Tracker mock omitting SFPM(), returning type(uint104).max for maxDeposit, and 64 bytes for borrowIndex().
+contract MalformedBorrowIndexReturnImpl {
+    function maxDeposit(address) external pure returns (uint256) {
+        return type(uint104).max;
+    }
+
+    function borrowIndex() external pure returns (uint80, uint80) {
+        return (0, 0);
+    }
+}
+
+/// @dev Harmless implementation whose fallback succeeds, used to verify BeaconProxy rejects <4-byte calldata before delegating.
+contract HarmlessFallbackImpl {
+    fallback() external payable {}
+}
+
+/// @dev Helper invoked inside an atomic TimelockController batch between accrueInterest() and upgradeToWithCodehash()
+///      to assert that accrual ran while the beacon still pointed to the old implementation.
+contract PreUpgradeAccrualOrderVerifier {
+    function verify(
+        PanopticBeacon ctBeacon,
+        address expectedOldImpl,
+        CollateralTrackerV2 ct,
+        uint256 tsBefore,
+        uint80 indexBefore
+    ) external view {
+        require(ctBeacon.implementation() == expectedOldImpl, "beacon upgraded too early");
+        require(ct.lastInteractionTimestamp() > tsBefore, "accrual timestamp did not advance");
+        require(ct.borrowIndex() > indexBefore, "accrual borrowIndex did not advance");
     }
 }
 
@@ -526,10 +559,75 @@ contract BeaconProxyTest is Test {
             new uint256[][](0),
             new Pointer[][](0)
         );
+
+        // Collateral beacon in the pool slot (missing SFPM()) must revert
+        vm.expectRevert(Errors.NotPanopticPool.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(collateralBeacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // V3 pool beacon passed to V4 factory (mismatched SFPM()) must revert
+        SemiFungiblePositionManagerV3 sfpmV3 = new SemiFungiblePositionManagerV3(
+            IUniswapV3Factory(address(new MockV3FactoryForCEI())),
+            10 ** 13,
+            0
+        );
+        PanopticBeacon v3PoolBeacon = new PanopticBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
+            beaconOwner
+        );
+        vm.expectRevert(Errors.NotPanopticPool.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(v3PoolBeacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // V4 pool beacon passed to V3 factory (mismatched SFPM()) must revert
+        IUniswapV3Factory mockV3Fac = IUniswapV3Factory(address(new MockV3FactoryForCEI()));
+        vm.expectRevert(Errors.NotPanopticPool.selector);
+        new PanopticFactoryV3(
+            sfpmV3,
+            mockV3Fac,
+            address(poolV4Beacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
     }
 
     function test_Guardrails_ShortCalldataCannotForgeSelectorFromArgs() public {
-        // Craft a fake panopticPool address whose leading 4 bytes match CollateralTrackerV2.initialize.selector
+        // 1) Positive & negative control with a harmless fallback that succeeds whenever reached
+        UpgradeableBeacon harmlessBeacon = new UpgradeableBeacon(
+            address(new HarmlessFallbackImpl()),
+            beaconOwner
+        );
+        address harmlessProxy = address(
+            new BeaconProxyWithImmutableArgs(address(harmlessBeacon), new bytes(32))
+        );
+        (bool h0, ) = harmlessProxy.call("");
+        (bool h1, ) = harmlessProxy.call(hex"12");
+        (bool h2, ) = harmlessProxy.call(hex"1234");
+        (bool h3, ) = harmlessProxy.call(hex"123456");
+        (bool h4, ) = harmlessProxy.call(hex"12345678");
+        assertFalse(h0, "0-byte call must revert before reaching fallback");
+        assertFalse(h1, "1-byte call must revert before reaching fallback");
+        assertFalse(h2, "2-byte call must revert before reaching fallback");
+        assertFalse(h3, "3-byte call must revert before reaching fallback");
+        assertTrue(h4, "4-byte positive control must reach fallback and succeed");
+
+        // 2) Craft a fake panopticPool address whose leading 4 bytes match CollateralTrackerV2.initialize.selector
         address selectorPool = address(
             uint160(uint256(bytes32(CollateralTrackerV2.initialize.selector)) >> 96)
         );
@@ -1147,7 +1245,9 @@ contract BeaconProxyTest is Test {
     //////////////////////////////////////////////////////////////*/
 
     function test_GasComparison_CWIA_vs_BeaconProxy() public {
-        // Deploy a fresh identical pool via legacy CWIA clones
+        // Snapshot clean fixture so both CWIA and BeaconProxy execute from identical cold/unmutated state
+        uint256 baseSnap = vm.snapshotState();
+
         LegacyCWIADeployer legacy = new LegacyCWIADeployer();
         (PanopticPoolV2 cwiaPool, CollateralTrackerV2 cwiaCt0, CollateralTrackerV2 cwiaCt1) = legacy
             .deployCWIAPool(
@@ -1159,22 +1259,20 @@ contract BeaconProxyTest is Test {
                 IRiskEngine(address(riskEngine)),
                 bytes32("cwia-gas-bench")
             );
+        uint256[4] memory cwiaGas = _benchmarkFlows(alice, cwiaPool, cwiaCt0, cwiaCt1);
 
-        // Deploy via beacon-backed factory
+        // Restore identical fresh state before measuring beacon proxy with the same user & amounts
+        vm.revertToState(baseSnap);
         PanopticPoolV2 beaconPool = factoryV4.deployNewPool(
             poolKey,
             IRiskEngine(address(riskEngine)),
             0
         );
-        CollateralTrackerV2 beaconCt0 = beaconPool.collateralToken0();
-        CollateralTrackerV2 beaconCt1 = beaconPool.collateralToken1();
-
-        uint256[4] memory cwiaGas = _benchmarkFlows(alice, cwiaPool, cwiaCt0, cwiaCt1);
         uint256[4] memory beaconGas = _benchmarkFlows(
-            makeAddr("benchUser2"),
+            alice,
             beaconPool,
-            beaconCt0,
-            beaconCt1
+            beaconPool.collateralToken0(),
+            beaconPool.collateralToken1()
         );
 
         emit log_named_uint("CWIA   deposit  gas", cwiaGas[0]);
@@ -1635,6 +1733,36 @@ contract BeaconProxyTest is Test {
         );
         timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32(0), 7 days);
 
+        // 1b) Funded EOA with code.length == 0 and its actual nonzero codehash (keccak256("")) is also rejected
+        address fundedEoa = makeAddr("fundedEoaNoCode");
+        vm.deal(fundedEoa, 1 ether);
+        assertEq(fundedEoa.code.length, 0);
+        assertTrue(
+            fundedEoa.codehash != bytes32(0),
+            "funded EOA has nonzero keccak256('') codehash"
+        );
+        bytes memory fundedEoaPayload = abi.encodeCall(
+            PanopticBeacon.upgradeToWithCodehash,
+            (fundedEoa, fundedEoa.codehash)
+        );
+        vm.prank(beaconOwner);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticTimelock.BlindUpgradeNotAllowed.selector,
+                fundedEoa,
+                fundedEoa.codehash,
+                fundedEoa.codehash
+            )
+        );
+        timelock.schedule(
+            address(poolBeacon),
+            0,
+            fundedEoaPayload,
+            bytes32(0),
+            bytes32("eoa"),
+            7 days
+        );
+
         // 2) Deployed impl with mismatched codehash is also rejected at schedule time
         address deployedImpl = address(
             new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
@@ -1802,7 +1930,9 @@ contract BeaconProxyTest is Test {
         assertEq(address(ppV3.SFPM()), address(sfpmV3));
         assertEq(address(ppV4.SFPM()), address(sfpmV4));
         assertEq(CollateralTrackerV2Upgraded(address(ppV3.collateralToken0())).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ppV3.collateralToken1())).version(), 2);
         assertEq(CollateralTrackerV2Upgraded(address(ppV4.collateralToken0())).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(ppV4.collateralToken1())).version(), 2);
 
         // V3 tracker withdrawal and V4 position burn + withdrawal both succeed post-upgrade
         vm.startPrank(alice);
@@ -1817,31 +1947,33 @@ contract BeaconProxyTest is Test {
     //////////////////////////////////////////////////////////////*/
 
     function test_LazyInterestAccrual_PreUpgradeInAtomicBatch_MultiDayIdle() public {
-        address[] memory proposers = new address[](1);
-        proposers[0] = beaconOwner;
-        address[] memory executors = new address[](1);
-        executors[0] = address(0);
-        PanopticTimelock timelock = new PanopticTimelock(7 days, proposers, executors, address(0));
+        PanopticTimelock timelock;
+        PanopticBeacon ctBeacon;
+        PanopticPoolV2 pp;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = beaconOwner;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0);
+            timelock = new PanopticTimelock(7 days, proposers, executors, address(0));
 
-        PanopticBeacon ctBeacon = new PanopticBeacon(
-            address(new CollateralTrackerV2()),
-            address(timelock)
-        );
-        PanopticBeacon poolBeacon = new PanopticBeacon(
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
-            address(timelock)
-        );
-        PanopticFactoryV4 fac = new PanopticFactoryV4(
-            sfpmV4,
-            IPoolManager(address(manager)),
-            address(poolBeacon),
-            address(ctBeacon),
-            new bytes32[](0),
-            new uint256[][](0),
-            new Pointer[][](0)
-        );
+            ctBeacon = new PanopticBeacon(address(new CollateralTrackerV2()), address(timelock));
+            PanopticBeacon poolBeacon = new PanopticBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
+                address(timelock)
+            );
+            PanopticFactoryV4 fac = new PanopticFactoryV4(
+                sfpmV4,
+                IPoolManager(address(manager)),
+                address(poolBeacon),
+                address(ctBeacon),
+                new bytes32[](0),
+                new uint256[][](0),
+                new Pointer[][](0)
+            );
+            pp = fac.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+        }
 
-        PanopticPoolV2 pp = fac.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
         CollateralTrackerV2 ct0 = pp.collateralToken0();
         CollateralTrackerV2 ct1 = pp.collateralToken1();
 
@@ -1849,30 +1981,41 @@ contract BeaconProxyTest is Test {
         _fundAndDeposit(alice, ct0, ct1, 20 ether);
         TokenId[] memory posList = new TokenId[](1);
         posList[0] = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, -100, 4);
-        uint128[] memory posSizes = new uint128[](1);
-        posSizes[0] = 10 ether;
         int24[3][] memory tickLimits = new int24[3][](1);
         tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
-        vm.prank(alice);
-        pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        {
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 10 ether;
+            vm.prank(alice);
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        }
 
         uint80 indexBeforeIdle = ct0.borrowIndex();
         uint256 lastTsBeforeIdle = ct0.lastInteractionTimestamp();
 
-        // Schedule atomic batch: [ct0.accrueInterest(), ct1.accrueInterest(), ctBeacon.upgradeToWithCodehash(...)]
-        address newCtImpl = address(new CollateralTrackerV2Upgraded());
-        address[] memory targets = new address[](3);
-        targets[0] = address(ct0);
-        targets[1] = address(ct1);
-        targets[2] = address(ctBeacon);
-        uint256[] memory values = new uint256[](3);
-        bytes[] memory payloads = new bytes[](3);
-        payloads[0] = abi.encodeWithSignature("accrueInterest()");
-        payloads[1] = abi.encodeWithSignature("accrueInterest()");
-        payloads[2] = abi.encodeCall(
-            PanopticBeacon.upgradeToWithCodehash,
-            (newCtImpl, newCtImpl.codehash)
-        );
+        // Schedule atomic batch: [ct0.accrueInterest(), ct1.accrueInterest(), orderVerifier.verify(...), ctBeacon.upgradeToWithCodehash(...)]
+        address[] memory targets = new address[](4);
+        uint256[] memory values = new uint256[](4);
+        bytes[] memory payloads = new bytes[](4);
+        {
+            address oldCtImpl = ctBeacon.implementation();
+            address newCtImpl = address(new CollateralTrackerV2Upgraded());
+            PreUpgradeAccrualOrderVerifier verifier = new PreUpgradeAccrualOrderVerifier();
+            targets[0] = address(ct0);
+            targets[1] = address(ct1);
+            targets[2] = address(verifier);
+            targets[3] = address(ctBeacon);
+            payloads[0] = abi.encodeWithSignature("accrueInterest()");
+            payloads[1] = abi.encodeWithSignature("accrueInterest()");
+            payloads[2] = abi.encodeCall(
+                PreUpgradeAccrualOrderVerifier.verify,
+                (ctBeacon, oldCtImpl, ct0, lastTsBeforeIdle, indexBeforeIdle)
+            );
+            payloads[3] = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (newCtImpl, newCtImpl.codehash)
+            );
+        }
 
         vm.prank(beaconOwner);
         timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32(0), 7 days);
@@ -1912,7 +2055,26 @@ contract BeaconProxyTest is Test {
       18. 4-DISTINCT-ORACLE-TICK GAS BENCHMARK & DISPATCHFROM PARITY
     //////////////////////////////////////////////////////////////*/
 
+    function _driveFourDistinctSolvencyTicks(PanopticPoolV2 pp) internal {
+        // Drive tick separation > MAX_TICKS_DELTA (513) in 3D norm while staying under MAX_TWAP_DELTA_DISPATCH (724)
+        routerV4.modifyLiquidity(address(0), poolKey, -1200, 1200, 10_000 ether);
+        int24[4] memory ticks = [int24(150), int24(300), int24(450), int24(600)];
+        for (uint256 i = 0; i < ticks.length; ++i) {
+            vm.warp(block.timestamp + 128);
+            routerV4.swapTo(address(0), poolKey, TickMath.getSqrtRatioAtTick(ticks[i]));
+            pp.pokeOracle();
+        }
+        vm.warp(block.timestamp + 128);
+        routerV4.swapTo(address(0), poolKey, TickMath.getSqrtRatioAtTick(650));
+
+        (int24 currentTick, , , , OraclePack pack) = pp.getOracleTicks();
+        (int24[] memory solvencyTicks, ) = riskEngine.getSolvencyTicks(currentTick, pack, 0);
+        assertEq(solvencyTicks.length, 4, "must exercise 4 distinct solvency ticks");
+    }
+
     function test_FourDistinctOracleTicks_GasBenchmark_CWIA_vs_BeaconProxy() public {
+        uint256 baseSnap = vm.snapshotState();
+
         LegacyCWIADeployer legacy = new LegacyCWIADeployer();
         (PanopticPoolV2 cwiaPool, CollateralTrackerV2 cwiaCt0, CollateralTrackerV2 cwiaCt1) = legacy
             .deployCWIAPool(
@@ -1924,91 +2086,82 @@ contract BeaconProxyTest is Test {
                 IRiskEngine(address(riskEngine)),
                 bytes32("cwia-4tick-bench")
             );
+        _driveFourDistinctSolvencyTicks(cwiaPool);
+        uint256[4] memory cwiaGas = _benchmarkFlows(alice, cwiaPool, cwiaCt0, cwiaCt1);
+
+        vm.revertToState(baseSnap);
         PanopticPoolV2 beaconPool = factoryV4.deployNewPool(
             poolKey,
             IRiskEngine(address(riskEngine)),
             0
         );
-
-        // Drive 4 distinct oracle ticks (current, spot, median, latest) by swapping & poking across epochs
-        int24[4] memory ticks = [int24(40), int24(80), int24(120), int24(160)];
-        for (uint256 i = 0; i < ticks.length; ++i) {
-            vm.warp(block.timestamp + 128);
-            routerV4.swapTo(address(0), poolKey, TickMath.getSqrtRatioAtTick(ticks[i]));
-            cwiaPool.pokeOracle();
-            beaconPool.pokeOracle();
-        }
-        // Final swap without poking so currentTick != latestTick != medianTick != spotTick
-        vm.warp(block.timestamp + 128);
-        routerV4.swapTo(address(0), poolKey, TickMath.getSqrtRatioAtTick(200));
-
-        // Verify all 4 oracle ticks are distinct on beaconPool
-        (int24 currentTick, int24 fastOracle, int24 slowOracle, int24 latestTick, ) = beaconPool
-            .getOracleTicks();
-        assertTrue(currentTick != latestTick, "currentTick must differ from latestTick");
-        assertTrue(fastOracle != slowOracle, "fastOracle must differ from slowOracle");
-
-        uint256[4] memory cwiaGas = _benchmarkFlows(alice, cwiaPool, cwiaCt0, cwiaCt1);
+        _driveFourDistinctSolvencyTicks(beaconPool);
         uint256[4] memory beaconGas = _benchmarkFlows(
-            makeAddr("bench4TickUser2"),
+            alice,
             beaconPool,
             beaconPool.collateralToken0(),
             beaconPool.collateralToken1()
         );
 
-        emit log_named_uint("4-tick CWIA   mint gas", cwiaGas[1]);
-        emit log_named_uint("4-tick Beacon mint gas", beaconGas[1]);
-        emit log_named_int("4-tick Delta  mint gas", int256(beaconGas[1]) - int256(cwiaGas[1]));
-        emit log_named_uint("4-tick CWIA   burn gas", cwiaGas[2]);
-        emit log_named_uint("4-tick Beacon burn gas", beaconGas[2]);
-        emit log_named_int("4-tick Delta  burn gas", int256(beaconGas[2]) - int256(cwiaGas[2]));
+        emit log_named_uint("4-solvency-tick CWIA   mint gas", cwiaGas[1]);
+        emit log_named_uint("4-solvency-tick Beacon mint gas", beaconGas[1]);
+        emit log_named_int(
+            "4-solvency-tick Delta  mint gas",
+            int256(beaconGas[1]) - int256(cwiaGas[1])
+        );
+        emit log_named_uint("post-mint CWIA   burn gas", cwiaGas[2]);
+        emit log_named_uint("post-mint Beacon burn gas", beaconGas[2]);
+        emit log_named_int("post-mint Delta  burn gas", int256(beaconGas[2]) - int256(cwiaGas[2]));
     }
 
     function test_DispatchFrom_LiquidationAndForceExercise_UpgradeParity() public {
         PanopticPoolV2 pp = factoryV4.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
-        CollateralTrackerV2 ct0 = pp.collateralToken0();
-        CollateralTrackerV2 ct1 = pp.collateralToken1();
-
         address bob = makeAddr("forceExerciseTarget");
         address liquidator = makeAddr("liquidator");
 
-        // Seed pool liquidity with liquidator's collateral + extra wallet balance for liquidation/exercise settlement
-        _fundAndDeposit(liquidator, ct0, ct1, 500 ether);
-        token0.mint(liquidator, 100 ether);
-        token1.mint(liquidator, 100 ether);
-        // Alice deposits modest token1 collateral only and mints a leveraged short token0 (goes deeply underwater when price rises)
-        token1.mint(alice, 2 ether);
-        vm.startPrank(alice);
-        token1.approve(address(ct1), type(uint256).max);
-        ct1.deposit(2 ether, alice);
-        vm.stopPrank();
-        // Bob deposits healthy collateral and mints a long position (will be force-exercised out-of-range)
-        _fundAndDeposit(bob, ct0, ct1, 100 ether);
+        {
+            CollateralTrackerV2 ct0 = pp.collateralToken0();
+            CollateralTrackerV2 ct1 = pp.collateralToken1();
+            // Seed pool liquidity with liquidator's collateral + extra wallet balance for liquidation/exercise settlement
+            _fundAndDeposit(liquidator, ct0, ct1, 500 ether);
+            token0.mint(liquidator, 100 ether);
+            token1.mint(liquidator, 100 ether);
+            // Alice deposits modest token1 collateral only and mints a leveraged short token0 (goes deeply underwater when price rises)
+            token1.mint(alice, 2 ether);
+            vm.startPrank(alice);
+            token1.approve(address(ct1), type(uint256).max);
+            ct1.deposit(2 ether, alice);
+            vm.stopPrank();
+            // Bob deposits healthy collateral and mints a long position (will be force-exercised out-of-range)
+            _fundAndDeposit(bob, ct0, ct1, 100 ether);
+        }
 
-        uint64 pid = pp.poolId();
         TokenId[] memory alicePos = new TokenId[](1);
-        alicePos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
-        // Liquidator sells a short at strike -200 so Bob can buy a long at strike -200
         TokenId[] memory liqPos = new TokenId[](1);
-        liqPos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, -200, 2);
         TokenId[] memory bobPos = new TokenId[](1);
-        bobPos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 1, 0, 0, -200, 2);
+        {
+            uint64 pid = pp.poolId();
+            alicePos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+            // Liquidator sells a short at strike -200 so Bob can buy a long at strike -200
+            liqPos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 0, 0, 0, -200, 2);
+            bobPos[0] = TokenId.wrap(0).addPoolId(pid).addLeg(0, 1, 0, 1, 0, 0, -200, 2);
 
-        int24[3][] memory tickLimits = new int24[3][](1);
-        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            int24[3][] memory tickLimits = new int24[3][](1);
+            tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            uint128[] memory sizes = new uint128[](1);
 
-        uint128[] memory sizes = new uint128[](1);
-        sizes[0] = 3.5 ether;
-        vm.prank(alice);
-        pp.dispatch(alicePos, alicePos, sizes, tickLimits, false, 0);
+            sizes[0] = 3.5 ether;
+            vm.prank(alice);
+            pp.dispatch(alicePos, alicePos, sizes, tickLimits, false, 0);
 
-        sizes[0] = 20 ether;
-        vm.prank(liquidator);
-        pp.dispatch(liqPos, liqPos, sizes, tickLimits, false, 0);
+            sizes[0] = 20 ether;
+            vm.prank(liquidator);
+            pp.dispatch(liqPos, liqPos, sizes, tickLimits, false, 0);
 
-        sizes[0] = 1 ether;
-        vm.prank(bob);
-        pp.dispatch(bobPos, bobPos, sizes, tickLimits, false, 0);
+            sizes[0] = 1 ether;
+            vm.prank(bob);
+            pp.dispatch(bobPos, bobPos, sizes, tickLimits, false, 0);
+        }
 
         // Move price strongly upward so Alice becomes deeply insolvent and Bob's long is far out-of-range
         routerV4.modifyLiquidity(address(0), poolKey, -20000, 20000, 10_000 ether);
@@ -2021,17 +2174,19 @@ contract BeaconProxyTest is Test {
         }
 
         // Upgrade BOTH pool and tracker beacons mid-block while pre-upgrade positions are open
-        address newPoolImpl = address(
-            new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
-        );
-        address newCtImpl = address(new CollateralTrackerV2Upgraded());
-        vm.startPrank(beaconOwner);
-        poolV4Beacon.upgradeTo(newPoolImpl);
-        collateralBeacon.upgradeTo(newCtImpl);
-        vm.stopPrank();
+        {
+            address newPoolImpl = address(
+                new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+            );
+            address newCtImpl = address(new CollateralTrackerV2Upgraded());
+            vm.startPrank(beaconOwner);
+            poolV4Beacon.upgradeTo(newPoolImpl);
+            collateralBeacon.upgradeTo(newCtImpl);
+            vm.stopPrank();
+        }
 
         assertEq(PanopticPoolV2Upgraded(address(pp)).version(), 2);
-        assertEq(CollateralTrackerV2Upgraded(address(ct0)).version(), 2);
+        assertEq(CollateralTrackerV2Upgraded(address(pp.collateralToken0())).version(), 2);
 
         // 1) Same-block post-upgrade liquidation of Alice's pre-upgrade position via dispatchFrom
         vm.prank(liquidator);
@@ -2043,8 +2198,13 @@ contract BeaconProxyTest is Test {
         );
 
         // 2) Post-upgrade force-exercise of Bob's out-of-range pre-upgrade long via dispatchFrom
-        vm.prank(liquidator);
-        pp.dispatchFrom(liqPos, bob, bobPos, new TokenId[](0), LeftRightUnsigned.wrap(0));
+        {
+            TokenId bobToken = bobPos[0];
+            vm.expectEmit(true, true, true, false, address(pp));
+            emit PanopticPoolV2.ForcedExercised(liquidator, bob, bobToken, LeftRightSigned.wrap(0));
+            vm.prank(liquidator);
+            pp.dispatchFrom(liqPos, bob, bobPos, new TokenId[](0), LeftRightUnsigned.wrap(0));
+        }
         assertEq(
             pp.numberOfLegs(bob),
             0,
@@ -2504,6 +2664,15 @@ contract BeaconProxyTest is Test {
             )
         );
         ctBeacon.upgradeToWithCodehash(spoofedWithSfpm, spoofedWithSfpm.codehash);
+
+        address malformedBorrowIdx = address(new MalformedBorrowIndexReturnImpl());
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PanopticBeacon.BeaconInvalidCollateralTracker.selector,
+                malformedBorrowIdx
+            )
+        );
+        ctBeacon.upgradeToWithCodehash(malformedBorrowIdx, malformedBorrowIdx.codehash);
         vm.stopPrank();
 
         // Malformed beacons (returning address(0) or an EOA) are rejected by BeaconProxyWithImmutableArgs
@@ -2564,6 +2733,33 @@ contract BeaconProxyTest is Test {
             pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
         }
 
+        // First schedule & execute transferOwnership(nominee) so pendingOwner() is non-zero before renunciation
+        address nominee = makeAddr("pendingNominee");
+        {
+            address[] memory targets = new address[](2);
+            targets[0] = address(poolBeacon);
+            targets[1] = address(ctBeacon);
+            uint256[] memory values = new uint256[](2);
+            bytes[] memory payloads = new bytes[](2);
+            payloads[0] = abi.encodeCall(Ownable.transferOwnership, (nominee));
+            payloads[1] = abi.encodeCall(Ownable.transferOwnership, (nominee));
+
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(
+                targets,
+                values,
+                payloads,
+                bytes32(0),
+                bytes32("nominate"),
+                7 days
+            );
+
+            vm.warp(block.timestamp + 7 days);
+            timelock.executeBatch(targets, values, payloads, bytes32(0), bytes32("nominate"));
+        }
+        assertEq(poolBeacon.pendingOwner(), nominee);
+        assertEq(ctBeacon.pendingOwner(), nominee);
+
         // Schedule & execute permanent ossification (renounceOwnership) on both beacons
         {
             address[] memory targets = new address[](2);
@@ -2592,6 +2788,18 @@ contract BeaconProxyTest is Test {
         assertEq(poolBeacon.pendingOwner(), address(0));
         assertEq(ctBeacon.owner(), address(0));
         assertEq(ctBeacon.pendingOwner(), address(0));
+
+        // Former nominee cannot acceptOwnership() after renunciation
+        vm.startPrank(nominee);
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, nominee)
+        );
+        poolBeacon.acceptOwnership();
+        vm.expectRevert(
+            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, nominee)
+        );
+        ctBeacon.acceptOwnership();
+        vm.stopPrank();
 
         // Any future upgrade attempt via timelock permanently fails
         {

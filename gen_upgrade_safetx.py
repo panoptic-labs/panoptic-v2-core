@@ -269,7 +269,7 @@ def _accrue_targets(upgrades):
     return out
 
 
-def _onchain_checks(upgrades, rpc_url):
+def _onchain_checks(upgrades, rpc_url, expected_timelock=None):
     ok = True
     for up in upgrades:
         new_code = _cast("code", up["implementation"], "--rpc-url", rpc_url)
@@ -292,6 +292,12 @@ def _onchain_checks(upgrades, rpc_url):
                 print("  \033[93mWARNING: no pools listed for this beacon; no tracker will be accrued before the upgrade\033[0m")
             if live_impl == up["implementation"]:
                 print("  \033[93mWARNING: beacon already points at the new implementation\033[0m")
+            if expected_timelock and owner != expected_timelock:
+                print(
+                    f"  \033[91mERROR: Beacon owner {owner} != --timelock {expected_timelock} "
+                    "(generate separate batches per timelock/owner)\033[0m"
+                )
+                ok = False
             continue
 
         admin_slot = _cast("storage", up["proxy"], ADMIN_SLOT, "--rpc-url", rpc_url)
@@ -312,6 +318,12 @@ def _onchain_checks(upgrades, rpc_url):
             print("  \033[93mWARNING: no pools listed for this proxy; no tracker will be accrued before the upgrade\033[0m")
 
         if live_admin != up["proxy_admin"]:
+            ok = False
+        if expected_timelock and owner != expected_timelock:
+            print(
+                f"  \033[91mERROR: ProxyAdmin owner {owner} != --timelock {expected_timelock} "
+                "(generate separate batches per timelock/owner)\033[0m"
+            )
             ok = False
         if live_impl == up["implementation"]:
             print("  \033[93mWARNING: proxy already points at the new implementation\033[0m")
@@ -349,8 +361,22 @@ def cmd_generate(args):
     upgrades = _resolve_upgrades(config, deployment_info, args.rpc_url, args.chain_id)
     os.makedirs(args.output_dir, exist_ok=True)
 
-    if args.rpc_url and not _onchain_checks(upgrades, args.rpc_url):
-        sys.exit("\nERROR: on-chain ProxyAdmin mismatch, refusing to generate")
+    timelock = _checksum(args.timelock) if args.timelock else None
+    if args.rpc_url and not _onchain_checks(upgrades, args.rpc_url, expected_timelock=timelock):
+        sys.exit("\nERROR: on-chain ownership/ProxyAdmin check failed, refusing to generate")
+
+    # Guard against deploy-only pass leaving stale schedule/execute/upgrade files in output_dir
+    missing_codehash = any(up["kind"] == "beacon" and not up["codehash"] for up in upgrades)
+    if missing_codehash:
+        stale = [
+            fn for fn in ("schedule.json", "execute.json", "upgrade.json")
+            if os.path.exists(os.path.join(args.output_dir, fn))
+        ]
+        if stale:
+            sys.exit(
+                f"ERROR: {args.output_dir} already contains stale upgrade file(s) ({', '.join(stale)}) "
+                "while beacon codehash is not yet on-chain. Use a fresh output directory or remove stale files first."
+            )
 
     deploy_txs, deploy_notes = [], []
     seen = set()
@@ -428,7 +454,10 @@ def cmd_generate(args):
         [_tx(timelock, EXECUTE_BATCH_METHOD,
              {"targets": targets, "values": values, "payloads": payloads,
               "predecessor": ZERO32, "salt": salt})],
-        all_notes + ["only valid once the timelock delay has elapsed and deploy.json has run"],
+        all_notes + [
+            "only valid once the timelock delay has elapsed and deploy.json has run",
+            "if any new pools were deployed on the beacon/proxy after scheduleBatch, call accrueInterest() on their trackers right before executeBatch",
+        ],
     )
 
 

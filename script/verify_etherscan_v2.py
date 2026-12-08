@@ -40,15 +40,23 @@ def _format_abi_arg(type_name, value):
     return str(value)
 
 
+def _resolve_arg(config, val):
+    if isinstance(val, str):
+        if val.startswith("@"):
+            return config["logicContracts"][val[1:]]["deployment"]["address"]
+        if val.startswith("$"):
+            return config["env"][val[1:]]
+        return val
+    if isinstance(val, list):
+        return [_resolve_arg(config, item) for item in val]
+    return val
+
+
 def constructor_args(config, options):
     if "constructorArgs" not in options:
         return ""
-    values = list(options["constructorArgs"][0]); types = options["constructorArgs"][1]
-    for i, a in enumerate(values):
-        if isinstance(a, str) and a.startswith("@"):
-            values[i] = config["logicContracts"][a[1:]]["deployment"]["address"]
-        elif isinstance(a, str) and a.startswith("$"):
-            values[i] = config["env"][a[1:]]
+    values = _resolve_arg(config, list(options["constructorArgs"][0]))
+    types = options["constructorArgs"][1]
     sig = "f(" + ",".join(types) + ")"
     out = subprocess.run(["cast", "abi-encode", sig, *[_format_abi_arg(t, v) for t, v in zip(types, values)]],
                          check=True, capture_output=True, text=True).stdout.strip()
@@ -65,13 +73,27 @@ def standard_json(path, name, runs):
     return j
 
 
-def api(chain_id, key, **params):
+def api(chain_id, key, deadline=None, **params):
     url = f"https://api.etherscan.io/v2/api?chainid={chain_id}"
     data = urllib.parse.urlencode({**params, "apikey": key}).encode()
+    r = {}
     for _ in range(6):
-        r = json.loads(urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=120).read().decode(), strict=False)
+        timeout = 120
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return {"status": "0", "result": "Pending (deadline expired)"}
+            timeout = min(timeout, max(1.0, rem))
+        r = json.loads(urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=timeout).read().decode(), strict=False)
         if "rate limit" in str(r.get("result", "")).lower():
-            time.sleep(2); continue
+            sleep_s = 2.0
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return {"status": "0", "result": "Pending (deadline expired)"}
+                sleep_s = min(sleep_s, rem)
+            time.sleep(sleep_s)
+            continue
         return r
     return r
 
@@ -142,7 +164,7 @@ def reconstruct_beacon_proxy_constructor_args(proxy_addr, rpc_url):
     return beacon, packed, encoded[2:]
 
 
-def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex, wait_s, config_hint):
+def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex_or_fn, wait_s, config_hint):
     log(f"{label} @ {addr} on chain {chain_id}: asking Etherscan whether it is already verified")
     status = api(chain_id, api_key, module="contract", action="getsourcecode", address=addr)
     src = status.get("result", [{}])[0] if isinstance(status.get("result"), list) else {}
@@ -158,6 +180,7 @@ def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex, w
               "  (forge needs a solc 0.8.28 artifact in its cache: run "
               f"`FOUNDRY_PROFILE=prod forge build --use 0.8.28 {path}` first)")
         return False, False
+    args_hex = args_hex_or_fn() if callable(args_hex_or_fn) else args_hex_or_fn
     log(f"  submitting {len(sj['sources'])} source files and {len(args_hex) // 2} bytes of constructor arguments")
     r = api(chain_id, api_key, module="contract", action="verifysourcecode", codeformat="solidity-standard-json-input",
             sourceCode=json.dumps(sj), contractaddress=addr, contractname=f"{path}:{artifact}",
@@ -165,14 +188,24 @@ def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex, w
     if r.get("status") != "1":
         print(f"{label} @ {addr} ... SUBMIT FAILED: {r.get('result')}")
         return False, False
-    guid = r["result"]; verdict = "pending"
-    polls = max(1, wait_s // 10)
-    log(f"  accepted, guid {guid}; polling every 10 s for up to {wait_s} s")
-    for attempt in range(1, polls + 1):
-        time.sleep(10)
-        s = api(chain_id, api_key, module="contract", action="checkverifystatus", guid=guid)
-        verdict = str(s.get("result"))
-        log(f"  poll {attempt}/{polls}: {verdict}")
+    guid = r["result"]; verdict = "Pending"
+    deadline = time.monotonic() + max(0, wait_s)
+    attempt = 0
+    log(f"  accepted, guid {guid}; polling up to {wait_s} s")
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(10.0, rem))
+        if deadline - time.monotonic() <= 0:
+            break
+        attempt += 1
+        try:
+            s = api(chain_id, api_key, deadline=deadline, module="contract", action="checkverifystatus", guid=guid)
+            verdict = str(s.get("result"))
+        except Exception as e:
+            verdict = f"Pending ({e})"
+        log(f"  poll {attempt}: {verdict}")
         if "Pending" not in verdict:
             break
     ok = verdict.startswith("Pass") or "Already Verified" in verdict
@@ -189,6 +222,8 @@ def main():
     ap.add_argument("config", nargs="?", help="build-config JSON file (omit when using --beacon-proxy or --guid)")
     ap.add_argument("--chain-id", type=int, required=True)
     ap.add_argument("--contracts", nargs="*"); ap.add_argument("--api-key", default=os.environ.get("ETHERSCAN_API_KEY"))
+    ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="override config.env entry (repeatable, e.g. --env UNIV4_POOL_MANAGER=0x...)")
     ap.add_argument("--beacon-proxy", nargs="+", metavar="ADDR",
                     help="verify one or more dynamically deployed BeaconProxyWithImmutableArgs instances (requires --rpc-url)")
     ap.add_argument("--rpc-url", help="RPC URL for reading ERC-1967 beacon slot and CWIA getters (required with --beacon-proxy)")
@@ -206,10 +241,18 @@ def main():
     if a.beacon_proxy:
         if not a.rpc_url:
             sys.exit("--beacon-proxy requires --rpc-url to reconstruct CWIA constructor args")
+        rpc_chain_id = int(_cast("chain-id", "--rpc-url", a.rpc_url))
+        if rpc_chain_id != a.chain_id:
+            sys.exit(f"ERROR: --rpc-url reports chain {rpc_chain_id}, which does not match --chain-id {a.chain_id}")
         failures = 0; pending = 0
-        for proxy_addr in a.beacon_proxy:
-            proxy_addr = _cast("to-check-sum-address", proxy_addr)
-            beacon, packed, args_hex = reconstruct_beacon_proxy_constructor_args(proxy_addr, a.rpc_url)
+        for raw_addr in a.beacon_proxy:
+            try:
+                proxy_addr = _cast("to-check-sum-address", raw_addr)
+                beacon, packed, args_hex = reconstruct_beacon_proxy_constructor_args(proxy_addr, a.rpc_url)
+            except (subprocess.CalledProcessError, ValueError) as e:
+                print(f"{BEACON_PROXY_NAME} @ {raw_addr} ... FAILED to reconstruct constructor args: {e}")
+                failures += 1
+                continue
             log(f"Reconstructed {len(packed)}-byte CWIA args for {proxy_addr} (beacon {beacon})")
             ok, is_pending = verify_one(
                 a.chain_id, a.api_key, BEACON_PROXY_NAME, proxy_addr,
@@ -223,14 +266,20 @@ def main():
     if not a.config:
         sys.exit("provide a build-config JSON file, --beacon-proxy, or --guid")
     config = json.load(open(a.config))
+    for item in a.env:
+        if "=" not in item:
+            sys.exit(f"ERROR: --env expects KEY=VALUE, got {item!r}")
+        k, v = item.split("=", 1)
+        config.setdefault("env", {})[k] = v
     failures = 0; pending = 0
     for cname, opt in config["logicContracts"].items():
         if a.contracts and cname not in a.contracts:
             continue
         addr = opt["deployment"]["address"]; artifact = opt.get("artifactName", cname); path = opt["path"].removeprefix("./")
-        args_hex = constructor_args(config, opt)
         ok, is_pending = verify_one(
-            a.chain_id, a.api_key, cname, addr, path, artifact, opt["optimizeRuns"], args_hex, a.wait, a.config
+            a.chain_id, a.api_key, cname, addr, path, artifact, opt["optimizeRuns"],
+            lambda c=config, o=opt: constructor_args(c, o),
+            a.wait, a.config
         )
         failures += not ok; pending += is_pending
         time.sleep(1)

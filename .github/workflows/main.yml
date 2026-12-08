@@ -65,10 +65,18 @@ jobs:
       - name: Check upgradeable storage layouts (append-only vs frozen versions)
         env:
           FOUNDRY_PROFILE: ci_sizes
+          EVENT_BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          if git rev-parse --verify origin/main >/dev/null 2>&1; then
-            python3 script/check_storage_layout.py --check-immutable-base origin/main
+          BASE_REF=""
+          if [ "$REF_NAME" = "main" ] && [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="$EVENT_BEFORE"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            BASE_REF="origin/main"
+          fi
+          if [ -n "$BASE_REF" ]; then
+            python3 script/check_storage_layout.py --check-immutable-base "$BASE_REF"
           else
             python3 script/check_storage_layout.py
           fi

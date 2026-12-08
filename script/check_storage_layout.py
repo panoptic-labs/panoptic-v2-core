@@ -5,7 +5,8 @@ Each deployed upgradeable release has an immutable directory under `storage-layo
 containing canonical JSON snapshots (`<ContractName>.json`). This script checks that every contract's
 current layout (from `forge inspect <Contract> storage-layout --json`) is strictly append-only with
 respect to every frozen version:
-  1. Every frozen variable remains at the exact same (slot, offset, bytes, encoding, type, label).
+  1. Every frozen variable remains at the exact same (slot, offset, bytes, encoding, type, label)
+     and its full recursive type graph (`key`, `value`, `base`, `members`) is preserved.
   2. Any newly added variable starts strictly after the frozen layout's highest (slot, offset + bytes).
 
 With `--check-immutable-base <git-ref>`, also fails if any existing file under `storage-layout/frozen/`
@@ -19,14 +20,60 @@ Usage:
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 FROZEN_ROOT = Path("storage-layout/frozen")
+AST_ID_SUFFIX_RE = re.compile(r"\)\d+")
 
 
-def inspect_layout(contract: str) -> list[dict]:
+def _normalize_type_key(type_key: str) -> str:
+    """Strip volatile solc AST numeric IDs from type keys while preserving full structure."""
+    return AST_ID_SUFFIX_RE.sub(")", type_key)
+
+
+def _normalize_types(raw_types: dict, referenced: set[str]) -> dict:
+    """Normalize referenced solc type records (including key, value, base, and struct members)."""
+    visited: set[str] = set()
+    queue = list(referenced)
+    out: dict[str, dict] = {}
+
+    while queue:
+        tk = queue.pop()
+        if tk in visited or tk not in raw_types:
+            continue
+        visited.add(tk)
+        info = raw_types[tk]
+        rec: dict = {
+            "encoding": info["encoding"],
+            "label": info["label"],
+            "numberOfBytes": int(info["numberOfBytes"]),
+        }
+        for ref_field in ("key", "value", "base"):
+            if ref_field in info:
+                rec[ref_field] = _normalize_type_key(info[ref_field])
+                queue.append(info[ref_field])
+        if "members" in info:
+            members = []
+            for m in info["members"]:
+                queue.append(m["type"])
+                members.append(
+                    {
+                        "label": m["label"],
+                        "slot": int(m["slot"]),
+                        "offset": int(m["offset"]),
+                        "type": _normalize_type_key(m["type"]),
+                    }
+                )
+            rec["members"] = members
+        out[_normalize_type_key(tk)] = rec
+
+    return dict(sorted(out.items()))
+
+
+def inspect_layout(contract: str) -> tuple[list[dict], dict]:
     out = subprocess.run(
         ["forge", "inspect", contract, "storage-layout", "--json"],
         check=True,
@@ -34,10 +81,13 @@ def inspect_layout(contract: str) -> list[dict]:
         text=True,
     ).stdout
     raw = json.loads(out)
-    types = raw.get("types", {})
+    raw_types = raw.get("types", {})
     entries = []
+    referenced: set[str] = set()
     for item in raw.get("storage", []):
-        tinfo = types[item["type"]]
+        tk = item["type"]
+        referenced.add(tk)
+        tinfo = raw_types[tk]
         entries.append(
             {
                 "label": item["label"],
@@ -46,12 +96,71 @@ def inspect_layout(contract: str) -> list[dict]:
                 "bytes": int(tinfo["numberOfBytes"]),
                 "encoding": tinfo["encoding"],
                 "type": tinfo["label"],
+                "typeKey": _normalize_type_key(tk),
             }
         )
-    return entries
+    norm_types = _normalize_types(raw_types, referenced)
+    return entries, norm_types
 
 
-def check_append_only(version: str, contract: str, frozen: list[dict], current: list[dict]) -> list[str]:
+def _compare_type_graph(
+    version: str,
+    contract: str,
+    var_label: str,
+    frozen_types: dict,
+    current_types: dict,
+    type_key: str,
+    seen: set[str],
+) -> list[str]:
+    if type_key in seen:
+        return []
+    seen.add(type_key)
+    errors = []
+    f_rec = frozen_types.get(type_key)
+    c_rec = current_types.get(type_key)
+    if f_rec is None:
+        return []
+    if c_rec is None:
+        return [f"[{version}] {contract} ({var_label}): referenced type '{type_key}' missing in current layout"]
+
+    for field in ("encoding", "label", "numberOfBytes", "key", "value", "base"):
+        if f_rec.get(field) != c_rec.get(field):
+            errors.append(
+                f"[{version}] {contract} ({var_label}) type '{type_key}': "
+                f"field '{field}' changed from {f_rec.get(field)!r} to {c_rec.get(field)!r}"
+            )
+
+    if "members" in f_rec or "members" in c_rec:
+        f_members = f_rec.get("members", [])
+        c_members = c_rec.get("members", [])
+        if f_members != c_members:
+            errors.append(
+                f"[{version}] {contract} ({var_label}) struct '{type_key}': "
+                f"members changed from {f_members!r} to {c_members!r}"
+            )
+        for m in f_members:
+            errors.extend(
+                _compare_type_graph(version, contract, var_label, frozen_types, current_types, m["type"], seen)
+            )
+
+    for ref_field in ("key", "value", "base"):
+        if ref_field in f_rec:
+            errors.extend(
+                _compare_type_graph(
+                    version, contract, var_label, frozen_types, current_types, f_rec[ref_field], seen
+                )
+            )
+    return errors
+
+
+def check_append_only(
+    version: str,
+    contract: str,
+    frozen: list[dict],
+    frozen_types: dict,
+    current: list[dict],
+    current_types: dict,
+) -> list[str]:
     errors = []
     if len(current) < len(frozen):
         errors.append(
@@ -66,6 +175,24 @@ def check_append_only(version: str, contract: str, frozen: list[dict], current: 
                 errors.append(
                     f"[{version}] {contract} entry #{i} ({f_entry['label']}): "
                     f"field '{field}' changed from {f_entry[field]!r} to {c_entry[field]!r}"
+                )
+        if "typeKey" in f_entry:
+            if c_entry.get("typeKey") != f_entry["typeKey"]:
+                errors.append(
+                    f"[{version}] {contract} entry #{i} ({f_entry['label']}): "
+                    f"typeKey changed from {f_entry['typeKey']!r} to {c_entry.get('typeKey')!r}"
+                )
+            elif frozen_types:
+                errors.extend(
+                    _compare_type_graph(
+                        version,
+                        contract,
+                        f_entry["label"],
+                        frozen_types,
+                        current_types,
+                        f_entry["typeKey"],
+                        set(),
+                    )
                 )
 
     if frozen:
@@ -126,12 +253,16 @@ def main() -> None:
             sys.exit(f"ERROR: frozen version directory {vdir} already exists and is immutable")
         vdir.mkdir(parents=True)
         for contract in args.contracts:
-            layout = inspect_layout(contract)
+            layout, types = inspect_layout(contract)
             out_path = vdir / f"{contract}.json"
             out_path.write_text(
-                json.dumps({"version": args.freeze, "contract": contract, "storage": layout}, indent=2) + "\n"
+                json.dumps(
+                    {"version": args.freeze, "contract": contract, "storage": layout, "types": types},
+                    indent=2,
+                )
+                + "\n"
             )
-            print(f"Frozen {contract} ({len(layout)} slots) -> {out_path}")
+            print(f"Frozen {contract} ({len(layout)} vars, {len(types)} types) -> {out_path}")
         return
 
     all_errors = []
@@ -145,7 +276,7 @@ def main() -> None:
     if not version_dirs:
         sys.exit(f"ERROR: no frozen version directories found under {FROZEN_ROOT}")
 
-    cache: dict[str, list[dict]] = {}
+    cache: dict[str, tuple[list[dict], dict]] = {}
     checked = 0
     for vdir in version_dirs:
         for snap_path in sorted(vdir.glob("*.json")):
@@ -153,11 +284,22 @@ def main() -> None:
             contract = snap["contract"]
             if contract not in cache:
                 cache[contract] = inspect_layout(contract)
-            errs = check_append_only(snap["version"], contract, snap["storage"], cache[contract])
+            cur_layout, cur_types = cache[contract]
+            errs = check_append_only(
+                snap["version"],
+                contract,
+                snap["storage"],
+                snap.get("types", {}),
+                cur_layout,
+                cur_types,
+            )
             all_errors.extend(errs)
             checked += 1
             if not errs:
-                print(f"OK: {contract} is append-only compatible with frozen {snap['version']} ({len(snap['storage'])} -> {len(cache[contract])} vars)")
+                print(
+                    f"OK: {contract} is append-only compatible with frozen {snap['version']} "
+                    f"({len(snap['storage'])} -> {len(cur_layout)} vars, {len(snap.get('types', {}))} frozen types verified)"
+                )
 
     if all_errors:
         print("\nSTORAGE LAYOUT GUARD FAILED:", file=sys.stderr)
