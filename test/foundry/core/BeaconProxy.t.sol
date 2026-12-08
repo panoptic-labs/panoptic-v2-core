@@ -2019,6 +2019,291 @@ contract BeaconProxyTest is Test {
         pp.multicall(shortCall);
     }
 
+    /*//////////////////////////////////////////////////////////////
+      20. SINGLE ACCOUNT WITH POSITIONS ACROSS 3 DISTINCT MARKETS
+    //////////////////////////////////////////////////////////////*/
+
+    function _deployThreeMarkets()
+        internal
+        returns (
+            PanopticTimelock timelock,
+            PanopticBeacon poolBeacon,
+            PanopticBeacon ctBeacon,
+            PanopticPoolV2[3] memory pools
+        )
+    {
+        address[] memory proposers = new address[](1);
+        proposers[0] = beaconOwner;
+        address[] memory executors = new address[](1);
+        executors[0] = address(0);
+        timelock = new PanopticTimelock(7 days, proposers, executors, address(0));
+        poolBeacon = new PanopticBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
+            address(timelock)
+        );
+        ctBeacon = new PanopticBeacon(address(new CollateralTrackerV2()), address(timelock));
+        PanopticFactoryV4 fac = new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(poolBeacon),
+            address(ctBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // Market A: token0 / token1 (500 fee, tickSpacing 10)
+        pools[0] = fac.deployNewPool(poolKey, IRiskEngine(address(riskEngine)), 0);
+
+        // Market B: distinct token pair (token0 / token2, 3000 fee, tickSpacing 60)
+        ERC20S token2 = new ERC20S("Token C", "TKC", 18);
+        (ERC20S b0, ERC20S b1) = address(token0) < address(token2)
+            ? (token0, token2)
+            : (token2, token0);
+        PoolKey memory keyB = PoolKey(
+            Currency.wrap(address(b0)),
+            Currency.wrap(address(b1)),
+            3000,
+            60,
+            IHooks(address(0))
+        );
+        manager.initialize(keyB, SQRT_PRICE_1_1);
+        b0.mint(address(this), 1_000_000 ether);
+        b1.mint(address(this), 1_000_000 ether);
+        b0.approve(address(routerV4), type(uint256).max);
+        b1.approve(address(routerV4), type(uint256).max);
+        routerV4.modifyLiquidity(address(0), keyB, -1200, 1200, 10_000 ether);
+        pools[1] = fac.deployNewPool(keyB, IRiskEngine(address(riskEngine)), 0);
+
+        // Market C: native ETH / token1 (500 fee, tickSpacing 10)
+        PoolKey memory keyC = PoolKey(
+            Currency.wrap(address(0)),
+            Currency.wrap(address(token1)),
+            500,
+            TICK_SPACING,
+            IHooks(address(0))
+        );
+        manager.initialize(keyC, SQRT_PRICE_1_1);
+        pools[2] = fac.deployNewPool(keyC, IRiskEngine(address(riskEngine)), 0);
+
+        // Fund & deposit Alice into all 3 markets
+        _fundAndDeposit(alice, pools[0].collateralToken0(), pools[0].collateralToken1(), 100 ether);
+
+        b0.mint(alice, 100 ether);
+        b1.mint(alice, 100 ether);
+        vm.startPrank(alice);
+        b0.approve(address(pools[1].collateralToken0()), type(uint256).max);
+        b1.approve(address(pools[1].collateralToken1()), type(uint256).max);
+        pools[1].collateralToken0().deposit(100 ether, alice);
+        pools[1].collateralToken1().deposit(100 ether, alice);
+        vm.stopPrank();
+
+        vm.deal(alice, 100 ether);
+        token1.mint(alice, 100 ether);
+        vm.startPrank(alice);
+        pools[2].collateralToken0().deposit{value: 100 ether}(100 ether, alice);
+        token1.approve(address(pools[2].collateralToken1()), type(uint256).max);
+        pools[2].collateralToken1().deposit(100 ether, alice);
+        vm.stopPrank();
+    }
+
+    function _snapshotCwiaAllMarkets(
+        PanopticPoolV2[3] memory pools
+    ) internal pure returns (bytes memory) {
+        return
+            abi.encode(
+                pools[0].poolId(),
+                pools[0].poolKey(),
+                pools[0].collateralToken0().poolFee(),
+                pools[1].poolId(),
+                pools[1].poolKey(),
+                pools[1].collateralToken0().poolFee(),
+                pools[2].poolId(),
+                pools[2].poolKey(),
+                pools[2].collateralToken0().underlyingToken()
+            );
+    }
+
+    function test_MultiMarketAccount_UpgradeParity_AcrossDistinctMarkets() public {
+        (
+            PanopticTimelock timelock,
+            PanopticBeacon poolBeacon,
+            PanopticBeacon ctBeacon,
+            PanopticPoolV2[3] memory pools
+        ) = _deployThreeMarkets();
+
+        // Alice opens distinct positions in all 3 markets
+        TokenId[] memory posA = new TokenId[](2);
+        posA[0] = TokenId.wrap(0).addPoolId(pools[0].poolId()).addLeg(0, 1, 0, 0, 0, 0, -100, 4);
+        posA[1] = TokenId.wrap(0).addPoolId(pools[0].poolId()).addLeg(0, 1, 0, 0, 1, 0, 100, 4);
+
+        TokenId[] memory posB = new TokenId[](1);
+        posB[0] = TokenId.wrap(0).addPoolId(pools[1].poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+
+        TokenId[] memory posC = new TokenId[](1);
+        posC[0] = TokenId.wrap(0).addPoolId(pools[2].poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+
+        {
+            int24[3][] memory tl2 = new int24[3][](2);
+            tl2[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            tl2[1] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            uint128[] memory sz2 = new uint128[](2);
+            sz2[0] = 1 ether;
+            sz2[1] = 2 ether;
+
+            int24[3][] memory tl1 = new int24[3][](1);
+            tl1[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            uint128[] memory sz1 = new uint128[](1);
+            sz1[0] = 1.5 ether;
+
+            vm.startPrank(alice);
+            pools[0].dispatch(posA, posA, sz2, tl2, false, 0);
+            pools[1].dispatch(posB, posB, sz1, tl1, false, 0);
+            pools[2].dispatch(posC, posC, sz1, tl1, false, 0);
+            vm.stopPrank();
+        }
+
+        // Advance time & poke oracles so each market has distinct non-trivial state
+        vm.warp(block.timestamp + 1 hours);
+        pools[0].pokeOracle();
+        pools[1].pokeOracle();
+        pools[2].pokeOracle();
+
+        // Snapshot full pre-upgrade state & CWIA immutable args for all 3 markets
+        bytes[3] memory snaps;
+        snaps[0] = _snapshotAccountState(
+            pools[0],
+            pools[0].collateralToken0(),
+            pools[0].collateralToken1(),
+            alice,
+            posA
+        );
+        snaps[1] = _snapshotAccountState(
+            pools[1],
+            pools[1].collateralToken0(),
+            pools[1].collateralToken1(),
+            alice,
+            posB
+        );
+        snaps[2] = _snapshotAccountState(
+            pools[2],
+            pools[2].collateralToken0(),
+            pools[2].collateralToken1(),
+            alice,
+            posC
+        );
+        bytes memory cwiaBefore = _snapshotCwiaAllMarkets(pools);
+
+        // Atomic timelock upgrade of both shared beacons via upgradeToWithCodehash
+        {
+            address newPoolImpl = address(
+                new PanopticPoolV2Upgraded(ISemiFungiblePositionManager(address(sfpmV4)))
+            );
+            address newCtImpl = address(new CollateralTrackerV2Upgraded());
+
+            address[] memory targets = new address[](2);
+            targets[0] = address(poolBeacon);
+            targets[1] = address(ctBeacon);
+            uint256[] memory values = new uint256[](2);
+            bytes[] memory payloads = new bytes[](2);
+            payloads[0] = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (newPoolImpl, newPoolImpl.codehash)
+            );
+            payloads[1] = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (newCtImpl, newCtImpl.codehash)
+            );
+
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32(0), 7 days);
+
+            vm.warp(block.timestamp + 7 days);
+            timelock.executeBatch(targets, values, payloads, bytes32(0), bytes32(0));
+        }
+
+        // Verify all 3 pools + all 6 trackers upgraded cleanly with zero cross-market contamination
+        for (uint256 i = 0; i < 3; ++i) {
+            assertEq(PanopticPoolV2Upgraded(address(pools[i])).version(), 2);
+            assertEq(
+                CollateralTrackerV2Upgraded(address(pools[i].collateralToken0())).version(),
+                2
+            );
+            assertEq(
+                CollateralTrackerV2Upgraded(address(pools[i].collateralToken1())).version(),
+                2
+            );
+        }
+        assertEq(
+            _snapshotCwiaAllMarkets(pools),
+            cwiaBefore,
+            "CWIA immutable args must remain isolated and intact across all 3 markets"
+        );
+        assertEq(
+            _snapshotAccountState(
+                pools[0],
+                pools[0].collateralToken0(),
+                pools[0].collateralToken1(),
+                alice,
+                posA
+            ),
+            snaps[0],
+            "Market A state must be byte-for-byte identical post-upgrade"
+        );
+        assertEq(
+            _snapshotAccountState(
+                pools[1],
+                pools[1].collateralToken0(),
+                pools[1].collateralToken1(),
+                alice,
+                posB
+            ),
+            snaps[1],
+            "Market B state must be byte-for-byte identical post-upgrade"
+        );
+        assertEq(
+            _snapshotAccountState(
+                pools[2],
+                pools[2].collateralToken0(),
+                pools[2].collateralToken1(),
+                alice,
+                posC
+            ),
+            snaps[2],
+            "Market C state must be byte-for-byte identical post-upgrade"
+        );
+
+        // Post-upgrade: Alice closes all positions and withdraws collateral (including native ETH) in all 3 markets
+        {
+            int24[3][] memory tl2 = new int24[3][](2);
+            tl2[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            tl2[1] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+            int24[3][] memory tl1 = new int24[3][](1);
+            tl1[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+
+            uint256 ethBefore = alice.balance;
+            vm.startPrank(alice);
+            pools[0].dispatch(posA, new TokenId[](0), new uint128[](2), tl2, false, 0);
+            pools[1].dispatch(posB, new TokenId[](0), new uint128[](1), tl1, false, 0);
+            pools[2].dispatch(posC, new TokenId[](0), new uint128[](1), tl1, false, 0);
+
+            assertEq(pools[0].numberOfLegs(alice), 0);
+            assertEq(pools[1].numberOfLegs(alice), 0);
+            assertEq(pools[2].numberOfLegs(alice), 0);
+
+            pools[0].collateralToken0().withdraw(25 ether, alice, alice);
+            pools[1].collateralToken0().withdraw(25 ether, alice, alice);
+            pools[2].collateralToken0().withdraw(25 ether, alice, alice);
+            vm.stopPrank();
+
+            assertEq(
+                alice.balance,
+                ethBefore + 25 ether,
+                "native ETH withdrawal from Market C must succeed"
+            );
+        }
+    }
+
     function _mintMultiPositions(
         PanopticPoolV2 pp,
         address user
