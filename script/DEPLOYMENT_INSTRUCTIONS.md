@@ -88,17 +88,22 @@ Generated outputs:
 (via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to `contracts/proxies/PanopticBeacon.sol`
 (an OpenZeppelin v5 `UpgradeableBeacon` wrapper):
 
-| Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_OWNER`)               |
+| Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_TIMELOCK`)            |
 | :----------------------------------------- | :------------------------------------------- | :-------------------------------------------- | :------------------------------------------- |
-| `CollateralTrackerBeacon` (shared V3 & V4) | `0x000000000000b0Cdd214dBF1D4cA3Aa124c26336` | `CollateralTrackerV2` (`0x0000000000001d9c…`) | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
-| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000155f…`)   | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
-| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x0000000000001354…`)   | `0x365743389F3A18eC8EC1c2d8F62575370243400f` |
+| `CollateralTrackerBeacon` (shared V3 & V4) | `0x000000000000b0Cdd214dBF1D4cA3Aa124c26336` | `CollateralTrackerV2` (`0x0000000000001d9c…`) | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000155f…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x0000000000001354…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
 | `PanopticFactoryV3` (beacon-backed)        | `0x000000000000010Dd64d8fA43F47dCA1fC566C1d` | —                                             | —                                            |
 | `PanopticFactoryV4` (beacon-backed)        | `0x000000000000012CE154Fcf812A95F5111a6A636` | —                                             | —                                            |
 
-`BEACON_OWNER` starts as the multisig `0x365743389F3A18eC8EC1c2d8F62575370243400f` and should be transferred to a
-`TimelockController` (e.g., $\ge 7$-day delay) so market makers have a deterministic exit window before any queued
-upgrade executes. Coordinated pool + collateral tracker upgrades execute atomically via `TimelockController.executeBatch`.
+**Deploy `build-config-timelock.json` first** so `BeaconTimelock` (`0x00000000000070C2f16d658cad7EB7Ce1CD69A6C`,
+7-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the beacons and factories. All three
+`PanopticBeacon`s take `BEACON_TIMELOCK` directly as `initialOwner` (no manual 1-step `transferOwnership` handoff),
+and inherit `Ownable2Step` for any future ownership migration. Upgrades must go through
+`PanopticBeacon.upgradeToWithCodehash(newImpl, expectedCodehash)` (raw `upgradeTo` reverts), and `PanopticTimelock`
+rejects scheduling `upgradeToWithCodehash` unless `newImpl` is already deployed on-chain with matching `codehash`
+(guaranteeing full 7-day bytecode visibility). Coordinated pool + collateral tracker upgrades execute atomically via
+`PanopticTimelock.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
 
 ### Deploying beacons + new factories on already-deployed chains (Mainnet & Robinhood Chain)
 
@@ -160,8 +165,29 @@ python3 gen_safetx.py deployment-info-timelock.json safe-txns-timelock --chain-i
 
 After verifying `hasRole(PROPOSER_ROLE, ...)` and `getMinDelay()` on-chain:
 
-1. From `BEACON_OWNER` (`0x3657…400f`), call `transferOwnership(0x00000000000070C2f16d658cad7EB7Ce1CD69A6C)` on all three beacons.
+1. Deploy `build-config-beacon-v3.json` / `build-config-beacon-v4.json` (or `build-config-v3.json` / `build-config-v4.json`) — all three beacons are initialized with `owner() == BeaconTimelock` directly.
 2. From `RISK_ENGINE_OWNER` (`0x8DFE…3221`), call `transferOwnership(0x00000000000071ad5F5145e68460BD4b82c9C476)` on each `RiskEngineProxy`'s `ProxyAdmin`.
+
+### Verifying dynamically deployed `BeaconProxyWithImmutableArgs` instances
+
+Once a pool is deployed via `PanopticFactoryV3` or `PanopticFactoryV4`, verify one `BeaconProxyWithImmutableArgs`
+instance on Etherscan v2 (subsequent proxies auto-match by bytecode and ERC-1967 beacon slot):
+
+```bash
+ETHERSCAN_API_KEY=... python3 script/verify_etherscan_v2.py --beacon-proxy <POOL_OR_TRACKER_ADDR> \
+  --chain-id 1 --rpc-url $RPC_URL
+```
+
+### Upgrading `PanopticBeacon`s via `gen_upgrade_safetx.py`
+
+In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. Because
+`PanopticTimelock` blocks blind upgrades, execute `deploy.json` **before** `schedule.json`:
+
+```bash
+python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json \
+  deployment-info-beacon-upgrade.json safe-txns-beacon-upgrade \
+  --timelock 0x00000000000070C2f16d658cad7EB7Ce1CD69A6C --delay 604800 --rpc-url $RPC_URL
+```
 
 ## RiskEngine proxy
 

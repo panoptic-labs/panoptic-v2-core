@@ -1,7 +1,7 @@
 {
   "env": {
     "UNIV4_POOL_MANAGER": "0x000000000004444c5dc75cB358380D2e3dE08A90",
-    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f",
+    "BEACON_TIMELOCK": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C",
     "SFPM_V4": "0x00000000000005C3287f136Ef5AF56c68Ea6849f",
     "POOL_V4_IMPL": "0x000000000000135429F0DaCaB61639Bf6a63EbbC",
     "COLLATERAL_IMPL": "0x0000000000001d9c38CA405A2e04420865A08A33"
@@ -61,7 +61,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        ["$COLLATERAL_IMPL", "$BEACON_OWNER"],
+        ["$COLLATERAL_IMPL", "$BEACON_TIMELOCK"],
         ["address", "address"]
       ]
     },
@@ -75,7 +75,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        ["$POOL_V4_IMPL", "$BEACON_OWNER"],
+        ["$POOL_V4_IMPL", "$BEACON_TIMELOCK"],
         ["address", "address"]
       ]
     },

@@ -4,7 +4,7 @@
     "GUARDIAN_ADMIN": "0xC3D385022d082Acd6b8744A85ad1766a01f522F7",
     "TREASURER": "0xD8c5EbfeEA9B35695e54FFe0AaF9cFC521C9190d",
     "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
-    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f"
+    "BEACON_TIMELOCK": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C"
   },
   "dataContracts": [
     {
@@ -177,7 +177,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        ["@CollateralTrackerV2", "$BEACON_OWNER"],
+        ["@CollateralTrackerV2", "$BEACON_TIMELOCK"],
         ["address", "address"]
       ]
     },
@@ -191,7 +191,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        ["@PanopticPoolV2", "$BEACON_OWNER"],
+        ["@PanopticPoolV2", "$BEACON_TIMELOCK"],
         ["address", "address"]
       ]
     },

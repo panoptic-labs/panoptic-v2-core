@@ -20,6 +20,7 @@ import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
 import {PanopticBeacon} from "@contracts/proxies/PanopticBeacon.sol";
+import {PanopticTimelock} from "@contracts/proxies/PanopticTimelock.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -131,15 +132,23 @@ contract DeployProtocol is Script {
         uint256[][] memory indices,
         Pointer[][] memory pointers
     ) internal {
-        address beaconOwner = vm.envAddress("BEACON_OWNER");
+        address beaconProposer = vm.envAddress("BEACON_OWNER");
+        address[] memory proposers = new address[](1);
+        proposers[0] = beaconProposer;
+        address[] memory executors = new address[](1);
+        executors[0] = address(0);
+        address beaconTimelock = address(
+            new PanopticTimelock(7 days, proposers, executors, address(0))
+        );
+
         address collateralBeacon = address(
-            new PanopticBeacon(address(new CollateralTrackerV2()), beaconOwner)
+            new PanopticBeacon(address(new CollateralTrackerV2()), beaconTimelock)
         );
 
         address poolV4Beacon = address(
             new PanopticBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-                beaconOwner
+                beaconTimelock
             )
         );
         new PanopticFactoryV4(
@@ -160,7 +169,7 @@ contract DeployProtocol is Script {
         address poolV3Beacon = address(
             new PanopticBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
-                beaconOwner
+                beaconTimelock
             )
         );
         new PanopticFactoryV3(

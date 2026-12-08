@@ -1,25 +1,26 @@
-"""Generate Safe Transaction Builder JSON for upgrading RiskEngine proxies.
+"""Generate Safe Transaction Builder JSON for upgrading RiskEngine proxies or PanopticBeacons.
 
 Reads a build config with an `upgrades` list and the deployment-info produced by
 `build_release.py` for that config, then writes Safe batches that:
 
   1. deploy the new implementation through the CREATE3 deployer (mint + deploy),
-  2. call `accrueInterest()` on both collateral trackers of every pool listed under the proxy
+  2. call `accrueInterest()` on both collateral trackers of every pool listed under the target
      (`upgrades[].pools`), so the interval since each tracker's last interaction is priced by the
-     engine that was live during it rather than by the new one, and
-  3. call `ProxyAdmin.upgradeAndCall(proxy, newImplementation, "")` for each proxy.
+     implementation/engine that was live during it rather than by the new one, and
+  3. for RiskEngine proxies (`upgrades[].proxy`): call `ProxyAdmin.upgradeAndCall(proxy, newImplementation, "")`;
+     for PanopticBeacons (`upgrades[].beacon`): call `PanopticBeacon.upgradeToWithCodehash(newImplementation, codehash)`.
 
 Without `--timelock` two files are written, one Safe transaction each, because two different Safes
 have to send them:
 
   - deploy.json    step 1, sent by the deploying Safe (the address embedded in the CREATE3 salt; the
                    deployer rejects a mint from anyone else)
-  - upgrade.json   steps 2 and 3, atomic, sent by the Safe that owns the ProxyAdmin
+  - upgrade.json   steps 2 and 3, atomic, sent by the Safe that owns the ProxyAdmin / Beacon
 
-With `--timelock ADDR --delay SECONDS` the ProxyAdmin owner is assumed to be an
-OpenZeppelin TimelockController. Three files are written:
+With `--timelock ADDR --delay SECONDS` the ProxyAdmin / Beacon owner is assumed to be an
+OpenZeppelin `TimelockController` (`PanopticTimelock`). Three files are written:
 
-  - deploy.json    Safe deploys the implementation (can be executed any time before execute.json)
+  - deploy.json    Safe deploys the implementation (MUST run before schedule.json for PanopticBeacon)
   - schedule.json  Safe calls TimelockController.scheduleBatch(...) with the accrue + upgrade calls
   - execute.json   Safe calls TimelockController.executeBatch(...) after the delay
 
@@ -28,20 +29,17 @@ upgrade, immediately before it. `accrueInterest()` is permissionless and idempot
 block, so scheduling it ahead of time is harmless.
 
 `upgrades[].pools` needs `--rpc-url`: the trackers are read from each pool, and each pool is
-checked to be bound to the proxy it is listed under. It is a list of pools, or a map from chain id
-to that chain's pools (`{"1": [...], "4663": [...]}`) when the same implementation goes to several
-chains; `--chain-id` selects the entry.
+checked to be bound to the proxy or beacon it is listed under. It is a list of pools, or a map from
+chain id to that chain's pools (`{"1": [...], "4663": [...]}`) when the same implementation goes to
+several chains; `--chain-id` selects the entry.
 
-Because CREATE3 addresses depend only on the salt, schedule.json can be submitted before the
-implementation bytecode exists on-chain; deploy.json then only needs to run before execute.json.
-That is the "blind" path for security fixes.
-
-The ProxyAdmin address is derived offline: RiskEngineProxy creates it in its constructor, so it
-is CREATE(proxy, nonce=1). Pass `--rpc-url` to cross-check against the live ERC-1967 admin slot.
+For `PanopticBeacon` upgrades, `PanopticTimelock` requires the new implementation to already be
+deployed on-chain with matching `codehash` at `scheduleBatch` time (no blind upgrades). `codehash`
+is read on-chain via `--rpc-url` (or taken from `upgrades[].codehash` and cross-checked on-chain).
 
 Usage:
   python3 gen_upgrade_safetx.py generate build-config-RiskEngine-upgrade.json deployment-info-RiskEngine-upgrade.json safe-txns-upgrade
-  python3 gen_upgrade_safetx.py generate ... --timelock 0xTimelock --delay 172800
+  python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json deployment-info-beacon-upgrade.json safe-txns-beacon --timelock 0x00000000000070C2f16d658cad7EB7Ce1CD69A6C --delay 604800 --rpc-url $RPC
   python3 gen_upgrade_safetx.py check build-config-RiskEngine-upgrade.json --rpc-url $RPC
 """
 
@@ -54,6 +52,7 @@ import sys
 DEPLOYER = "0x000000000000b361194cfe6312EE3210d53C15AA"
 IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 ADMIN_SLOT = "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103"
+BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50"
 
 MINT_METHOD = {
     "inputs": [
@@ -85,6 +84,15 @@ UPGRADE_METHOD = {
     ],
     "name": "upgradeAndCall",
     "payable": True,
+}
+
+BEACON_UPGRADE_METHOD = {
+    "inputs": [
+        {"internalType": "address", "name": "newImplementation", "type": "address"},
+        {"internalType": "bytes32", "name": "expectedCodehash", "type": "bytes32"},
+    ],
+    "name": "upgradeToWithCodehash",
+    "payable": False,
 }
 
 SCHEDULE_BATCH_METHOD = {
@@ -133,6 +141,10 @@ def upgrade_calldata(proxy, implementation):
     return _cast("calldata", "upgradeAndCall(address,address,bytes)", proxy, implementation, "0x")
 
 
+def beacon_upgrade_calldata(implementation, expected_codehash):
+    return _cast("calldata", "upgradeToWithCodehash(address,bytes32)", implementation, expected_codehash)
+
+
 def _tx(to, method, values):
     return {"to": to, "value": "0", "data": None, "contractMethod": method, "contractInputsValues": values}
 
@@ -162,30 +174,78 @@ def _resolve_upgrades(config, deployment_info, rpc_url=None, chain_id=1):
         name = up["implementation"]
         if deployment_info is not None and name not in by_name:
             sys.exit(f"ERROR: upgrades[].implementation '{name}' not found in deployment-info")
-        impl_addr = by_name[name]["address"] if deployment_info else config["logicContracts"][name]["deployment"]["address"]
-        proxy = _checksum(up["proxy"])
-        # `pools` is either a list (mainnet) or a map from chain id to the pools bound to the proxy on that chain
+        impl_addr = _checksum(
+            by_name[name]["address"] if deployment_info else config["logicContracts"][name]["deployment"]["address"]
+        )
+        is_beacon = "beacon" in up
+        if is_beacon and "proxy" in up:
+            sys.exit(f"ERROR: upgrades[] entry for '{name}' cannot set both 'beacon' and 'proxy'")
+        if not is_beacon and "proxy" not in up:
+            sys.exit(f"ERROR: upgrades[] entry for '{name}' must set either 'proxy' or 'beacon'")
+
+        target_addr = _checksum(up["beacon"] if is_beacon else up["proxy"])
+        # `pools` is either a list (mainnet) or a map from chain id to the pools bound to the target on that chain
         pools = up.get("pools", [])
         if isinstance(pools, dict):
             if str(chain_id) not in pools:
-                sys.exit(f"ERROR: upgrades[].pools for {proxy} has no entry for chain {chain_id}")
+                sys.exit(f"ERROR: upgrades[].pools for {target_addr} has no entry for chain {chain_id}")
             pools = pools[str(chain_id)]
         pools = [_checksum(p) for p in pools]
         if pools and not rpc_url:
-            sys.exit(f"ERROR: upgrades[].pools for {proxy} needs --rpc-url to read the trackers")
-        resolved.append(
-            {
-                "name": name,
-                "proxy": proxy,
-                "proxy_admin": proxy_admin_of(proxy),
-                "implementation": _checksum(impl_addr),
-                "contract": by_name.get(name),
-                "pools": [_resolve_pool(p, proxy, rpc_url) for p in pools],
-            }
-        )
+            sys.exit(f"ERROR: upgrades[].pools for {target_addr} needs --rpc-url to read the trackers")
+
+        if is_beacon:
+            codehash = up.get("codehash")
+            if rpc_url:
+                new_code = _cast("code", impl_addr, "--rpc-url", rpc_url)
+                if new_code not in ("0x", ""):
+                    live_codehash = _cast("codehash", impl_addr, "--rpc-url", rpc_url)
+                    if codehash and codehash.lower() != live_codehash.lower():
+                        sys.exit(
+                            f"ERROR: {name} codehash mismatch: config has {codehash}, on-chain has {live_codehash}"
+                        )
+                    codehash = live_codehash
+            resolved.append(
+                {
+                    "kind": "beacon",
+                    "name": name,
+                    "beacon": target_addr,
+                    "implementation": impl_addr,
+                    "codehash": codehash,
+                    "contract": by_name.get(name),
+                    "pools": [_resolve_beacon_pool(p, target_addr, rpc_url) for p in pools],
+                }
+            )
+        else:
+            resolved.append(
+                {
+                    "kind": "proxy",
+                    "name": name,
+                    "proxy": target_addr,
+                    "proxy_admin": proxy_admin_of(target_addr),
+                    "implementation": impl_addr,
+                    "contract": by_name.get(name),
+                    "pools": [_resolve_pool(p, target_addr, rpc_url) for p in pools],
+                }
+            )
     if not resolved:
         sys.exit("ERROR: config has no `upgrades` entries")
     return resolved
+
+
+def _resolve_beacon_pool(pool, beacon, rpc_url):
+    """The pool's two trackers, after checking the pool or its trackers point to `beacon`."""
+    pool_beacon = _checksum("0x" + _cast("storage", pool, BEACON_SLOT, "--rpc-url", rpc_url)[-40:])
+    ct0 = _checksum("0x" + _cast("call", pool, "collateralToken0()(address)", "--rpc-url", rpc_url)[-40:])
+    ct1 = _checksum("0x" + _cast("call", pool, "collateralToken1()(address)", "--rpc-url", rpc_url)[-40:])
+    ct0_beacon = _checksum("0x" + _cast("storage", ct0, BEACON_SLOT, "--rpc-url", rpc_url)[-40:])
+    ct1_beacon = _checksum("0x" + _cast("storage", ct1, BEACON_SLOT, "--rpc-url", rpc_url)[-40:])
+    if beacon not in (pool_beacon, ct0_beacon, ct1_beacon):
+        sys.exit(
+            f"ERROR: neither pool {pool} (beacon {pool_beacon}) nor its trackers "
+            f"(beacons {ct0_beacon}, {ct1_beacon}) point to beacon {beacon}"
+        )
+    return {"pool": pool, "trackers": [ct0, ct1]}
 
 
 def _resolve_pool(pool, proxy, rpc_url):
@@ -212,13 +272,33 @@ def _accrue_targets(upgrades):
 def _onchain_checks(upgrades, rpc_url):
     ok = True
     for up in upgrades:
+        new_code = _cast("code", up["implementation"], "--rpc-url", rpc_url)
+        has_code = new_code not in ("0x", "")
+
+        if up["kind"] == "beacon":
+            live_impl = _checksum("0x" + _cast("call", up["beacon"], "implementation()(address)", "--rpc-url", rpc_url)[-40:])
+            owner = _checksum("0x" + _cast("call", up["beacon"], "owner()(address)", "--rpc-url", rpc_url)[-40:])
+            expected_sfpm = _checksum("0x" + _cast("call", up["beacon"], "EXPECTED_SFPM()(address)", "--rpc-url", rpc_url)[-40:])
+            codehash_str = _cast("codehash", up["implementation"], "--rpc-url", rpc_url) if has_code else "(no code yet)"
+
+            print(f"\n\033[96m{up['name']}\033[0m  beacon {up['beacon']}")
+            print(f"  Beacon owner         : {owner}")
+            print(f"  Beacon EXPECTED_SFPM : {expected_sfpm}")
+            print(f"  current impl         : {live_impl}")
+            print(f"  new impl             : {up['implementation']}  {codehash_str}")
+            for p in up["pools"]:
+                print(f"  pool {p['pool']}: accrue trackers {p['trackers'][0]}, {p['trackers'][1]}")
+            if not up["pools"]:
+                print("  \033[93mWARNING: no pools listed for this beacon; no tracker will be accrued before the upgrade\033[0m")
+            if live_impl == up["implementation"]:
+                print("  \033[93mWARNING: beacon already points at the new implementation\033[0m")
+            continue
+
         admin_slot = _cast("storage", up["proxy"], ADMIN_SLOT, "--rpc-url", rpc_url)
         impl_slot = _cast("storage", up["proxy"], IMPL_SLOT, "--rpc-url", rpc_url)
         live_admin = _checksum("0x" + admin_slot[-40:])
         live_impl = _checksum("0x" + impl_slot[-40:])
         owner = _checksum("0x" + _cast("call", live_admin, "owner()(address)", "--rpc-url", rpc_url)[-40:])
-        new_code = _cast("code", up["implementation"], "--rpc-url", rpc_url)
-        has_code = new_code not in ("0x", "")
 
         print(f"\n\033[96m{up['name']}\033[0m  proxy {up['proxy']}")
         print(f"  ProxyAdmin (derived) : {up['proxy_admin']}")
@@ -236,6 +316,29 @@ def _onchain_checks(upgrades, rpc_url):
         if live_impl == up["implementation"]:
             print("  \033[93mWARNING: proxy already points at the new implementation\033[0m")
     return ok
+
+
+def _upgrade_target_and_tx(up):
+    if up["kind"] == "beacon":
+        if not up["codehash"]:
+            sys.exit(
+                f"ERROR: beacon upgrade '{up['name']}' requires expected codehash "
+                "(deploy the implementation first and pass --rpc-url, or set upgrades[].codehash)"
+            )
+        return (
+            up["beacon"],
+            _tx(up["beacon"], BEACON_UPGRADE_METHOD,
+                {"newImplementation": up["implementation"], "expectedCodehash": up["codehash"]}),
+            beacon_upgrade_calldata(up["implementation"], up["codehash"]),
+            f"{up['name']}: PanopticBeacon {up['beacon']}.upgradeToWithCodehash({up['implementation']}, {up['codehash']})",
+        )
+    return (
+        up["proxy_admin"],
+        _tx(up["proxy_admin"], UPGRADE_METHOD,
+            {"proxy": up["proxy"], "implementation": up["implementation"], "data": "0x"}),
+        upgrade_calldata(up["proxy"], up["implementation"]),
+        f"{up['name']}: ProxyAdmin {up['proxy_admin']}.upgradeAndCall({up['proxy']}, {up['implementation']}, 0x)",
+    )
 
 
 def cmd_generate(args):
@@ -258,60 +361,75 @@ def cmd_generate(args):
         deploy_txs.extend(_deploy_txs(up["contract"]))
         deploy_notes.append(f"deploy {up['name']} -> {up['implementation']}")
 
+    has_beacon = any(up["kind"] == "beacon" for up in upgrades)
+    label = "PanopticBeacon" if has_beacon and all(up["kind"] == "beacon" for up in upgrades) else "Upgrade"
+
+    # Always write deploy.json first so beacon operators can deploy before scheduling if codehash isn't live yet.
+    deployers = sorted({_checksum(up["contract"]["salt"][:42]) for up in upgrades})
+    deploy_order_note = (
+        "MUST run BEFORE schedule.json (PanopticTimelock rejects blind beacon upgrades)"
+        if (args.timelock and has_beacon)
+        else ("run any time before execute.json" if args.timelock else "run before upgrade.json")
+    )
+    _write(
+        f"{args.output_dir}/deploy.json",
+        args.chain_id,
+        f"{label} step 1: deploy implementation",
+        deploy_txs,
+        deploy_notes + [f"send from the deploying Safe {', '.join(deployers)}", deploy_order_note],
+    )
+
     # accrue every listed tracker in the same transaction as, and before, the upgrade: the interval since the
-    # tracker's last interaction is then compounded at the rate of the engine that was live during it
+    # tracker's last interaction is then compounded at the rate of the implementation/engine that was live during it
     accrue_targets = _accrue_targets(upgrades)
     accrue_txs = [_tx(ct, ACCRUE_METHOD, {}) for ct in accrue_targets]
     accrue_notes = [f"accrueInterest() on {ct} before the upgrade" for ct in accrue_targets]
 
-    upgrade_notes = [
-        f"{up['name']}: ProxyAdmin {up['proxy_admin']}.upgradeAndCall({up['proxy']}, {up['implementation']}, 0x)"
-        for up in upgrades
-    ]
+    resolved_calls = [_upgrade_target_and_tx(up) for up in upgrades]
+    upgrade_targets = [c[0] for c in resolved_calls]
+    upgrade_txs = [c[1] for c in resolved_calls]
+    upgrade_payloads = [c[2] for c in resolved_calls]
+    upgrade_notes = [c[3] for c in resolved_calls]
 
     if not args.timelock:
-        # two Safes: the CREATE3 slot is minted by the Safe embedded in the salt, the proxy is upgraded by the
-        # ProxyAdmin owner
-        deployers = sorted({_checksum(up["contract"]["salt"][:42]) for up in upgrades})
-        _write(f"{args.output_dir}/deploy.json", args.chain_id,
-               "RiskEngine upgrade step 1: deploy implementation",
-               deploy_txs,
-               deploy_notes + [f"send from the deploying Safe {', '.join(deployers)}", "run before upgrade.json"])
-        txs = accrue_txs + [
-            _tx(up["proxy_admin"], UPGRADE_METHOD,
-                {"proxy": up["proxy"], "implementation": up["implementation"], "data": "0x"})
-            for up in upgrades
-        ]
-        _write(f"{args.output_dir}/upgrade.json", args.chain_id,
-               "RiskEngine upgrade step 2: accrue + upgrade (atomic)",
-               txs,
-               accrue_notes + upgrade_notes
-               + ["send from the Safe that owns the ProxyAdmin", "only valid once deploy.json has run"])
+        _write(
+            f"{args.output_dir}/upgrade.json",
+            args.chain_id,
+            f"{label} step 2: accrue + upgrade (atomic)",
+            accrue_txs + upgrade_txs,
+            accrue_notes + upgrade_notes
+            + ["send from the Safe that owns the ProxyAdmin/Beacon", "only valid once deploy.json has run"],
+        )
         return
 
     timelock = _checksum(args.timelock)
-    targets = json.dumps(accrue_targets + [up["proxy_admin"] for up in upgrades], separators=(",", ":"))
+    targets = json.dumps(accrue_targets + upgrade_targets, separators=(",", ":"))
     values = json.dumps(["0"] * (len(accrue_targets) + len(upgrades)), separators=(",", ":"))
     payloads = json.dumps(
-        [ACCRUE_CALLDATA] * len(accrue_targets)
-        + [upgrade_calldata(up["proxy"], up["implementation"]) for up in upgrades],
+        [ACCRUE_CALLDATA] * len(accrue_targets) + upgrade_payloads,
         separators=(",", ":"),
     )
     salt = args.salt
-    upgrade_notes = accrue_notes + upgrade_notes
+    all_notes = accrue_notes + upgrade_notes
 
-    _write(f"{args.output_dir}/deploy.json", args.chain_id, "RiskEngine upgrade step 1: deploy implementation",
-           deploy_txs, deploy_notes + ["run any time before execute.json"])
-    _write(f"{args.output_dir}/schedule.json", args.chain_id, "RiskEngine upgrade step 2: schedule in timelock",
-           [_tx(timelock, SCHEDULE_BATCH_METHOD,
-                {"targets": targets, "values": values, "payloads": payloads,
-                 "predecessor": ZERO32, "salt": salt, "delay": str(args.delay)})],
-           upgrade_notes + [f"timelock {timelock}, delay {args.delay}s, salt {salt}"])
-    _write(f"{args.output_dir}/execute.json", args.chain_id, "RiskEngine upgrade step 3: execute after delay",
-           [_tx(timelock, EXECUTE_BATCH_METHOD,
-                {"targets": targets, "values": values, "payloads": payloads,
-                 "predecessor": ZERO32, "salt": salt})],
-           upgrade_notes + ["only valid once the timelock delay has elapsed and deploy.json has run"])
+    _write(
+        f"{args.output_dir}/schedule.json",
+        args.chain_id,
+        f"{label} step 2: schedule in timelock",
+        [_tx(timelock, SCHEDULE_BATCH_METHOD,
+             {"targets": targets, "values": values, "payloads": payloads,
+              "predecessor": ZERO32, "salt": salt, "delay": str(args.delay)})],
+        all_notes + [f"timelock {timelock}, delay {args.delay}s, salt {salt}"],
+    )
+    _write(
+        f"{args.output_dir}/execute.json",
+        args.chain_id,
+        f"{label} step 3: execute after delay",
+        [_tx(timelock, EXECUTE_BATCH_METHOD,
+             {"targets": targets, "values": values, "payloads": payloads,
+              "predecessor": ZERO32, "salt": salt})],
+        all_notes + ["only valid once the timelock delay has elapsed and deploy.json has run"],
+    )
 
 
 def cmd_check(args):

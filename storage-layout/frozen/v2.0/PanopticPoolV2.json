@@ -1,0 +1,54 @@
+{
+  "version": "v2.0",
+  "contract": "PanopticPoolV2",
+  "storage": [
+    {
+      "label": "s_oraclePack",
+      "slot": 0,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "inplace",
+      "type": "OraclePack"
+    },
+    {
+      "label": "s_options",
+      "slot": 1,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))"
+    },
+    {
+      "label": "s_grossPremiumLast",
+      "slot": 2,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => LeftRightUnsigned)"
+    },
+    {
+      "label": "s_settledTokens",
+      "slot": 3,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => LeftRightUnsigned)"
+    },
+    {
+      "label": "s_positionBalance",
+      "slot": 4,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(TokenId => PositionBalance))"
+    },
+    {
+      "label": "s_positionsHash",
+      "slot": 5,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => uint256)"
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "version": "v2.0",
+  "contract": "CollateralTrackerV2",
+  "storage": [
+    {
+      "label": "_internalSupply",
+      "slot": 0,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "inplace",
+      "type": "uint256"
+    },
+    {
+      "label": "balanceOf",
+      "slot": 1,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => uint256)"
+    },
+    {
+      "label": "allowance",
+      "slot": 2,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(address => uint256))"
+    },
+    {
+      "label": "s_depositedAssets",
+      "slot": 3,
+      "offset": 0,
+      "bytes": 16,
+      "encoding": "inplace",
+      "type": "uint128"
+    },
+    {
+      "label": "s_assetsInAMM",
+      "slot": 3,
+      "offset": 16,
+      "bytes": 16,
+      "encoding": "inplace",
+      "type": "uint128"
+    },
+    {
+      "label": "s_creditedShares",
+      "slot": 4,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "inplace",
+      "type": "uint256"
+    },
+    {
+      "label": "s_initialized",
+      "slot": 5,
+      "offset": 0,
+      "bytes": 1,
+      "encoding": "inplace",
+      "type": "bool"
+    },
+    {
+      "label": "s_marketState",
+      "slot": 6,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "inplace",
+      "type": "MarketState"
+    },
+    {
+      "label": "s_interestState",
+      "slot": 7,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => LeftRightSigned)"
+    }
+  ]
+}
