@@ -136,7 +136,7 @@ contract DeployProtocol is Script {
         address[] memory proposers = new address[](1);
         proposers[0] = beaconProposer;
         address[] memory executors = new address[](1);
-        executors[0] = address(0);
+        executors[0] = beaconProposer;
         address beaconTimelock = address(
             new PanopticTimelock(7 days, proposers, executors, address(0))
         );

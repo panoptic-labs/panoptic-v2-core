@@ -82,14 +82,17 @@ contract PartialTrackerOnlyMaxDeposit {
     }
 }
 
-/// @dev Spoofed tracker returning borrowIndex() == 0 but wrong maxDeposit().
+/// @dev Spoofed tracker returning borrowIndex() == 0 but omitting maxDeposit(address).
 contract PartialTrackerOnlyBorrowIndex {
-    function maxDeposit(address) external pure returns (uint256) {
-        return 1;
-    }
-
     function borrowIndex() external pure returns (uint80) {
         return 0;
+    }
+}
+
+/// @dev Valid paused tracker returning maxDeposit(address) == 0 and borrowIndex() == 0.
+contract PausedCollateralTrackerV2 is CollateralTrackerV2 {
+    function version() external pure returns (uint256) {
+        return 3;
     }
 }
 
@@ -599,6 +602,31 @@ contract BeaconProxyTest is Test {
         new PanopticFactoryV3(
             sfpmV3,
             mockV3Fac,
+            address(poolV4Beacon),
+            address(collateralBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // Pool beacon in the collateral beacon slot must revert
+        vm.expectRevert(Errors.NotPanopticPool.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(address(manager)),
+            address(poolV4Beacon),
+            address(poolV4Beacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // EOA / non-contract PoolManager or UniswapV3Factory must revert
+        address eoaManager = makeAddr("eoaManager");
+        vm.expectRevert(Errors.ZeroAddress.selector);
+        new PanopticFactoryV4(
+            sfpmV4,
+            IPoolManager(eoaManager),
             address(poolV4Beacon),
             address(collateralBeacon),
             new bytes32[](0),
@@ -1734,34 +1762,82 @@ contract BeaconProxyTest is Test {
         timelock.scheduleBatch(targets, values, payloads, bytes32(0), bytes32(0), 7 days);
 
         // 1b) Funded EOA with code.length == 0 and its actual nonzero codehash (keccak256("")) is also rejected
-        address fundedEoa = makeAddr("fundedEoaNoCode");
-        vm.deal(fundedEoa, 1 ether);
-        assertEq(fundedEoa.code.length, 0);
-        assertTrue(
-            fundedEoa.codehash != bytes32(0),
-            "funded EOA has nonzero keccak256('') codehash"
-        );
-        bytes memory fundedEoaPayload = abi.encodeCall(
-            PanopticBeacon.upgradeToWithCodehash,
-            (fundedEoa, fundedEoa.codehash)
-        );
-        vm.prank(beaconOwner);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                PanopticTimelock.BlindUpgradeNotAllowed.selector,
-                fundedEoa,
-                fundedEoa.codehash,
-                fundedEoa.codehash
-            )
-        );
-        timelock.schedule(
-            address(poolBeacon),
-            0,
-            fundedEoaPayload,
-            bytes32(0),
-            bytes32("eoa"),
-            7 days
-        );
+        {
+            address fundedEoa = makeAddr("fundedEoaNoCode");
+            vm.deal(fundedEoa, 1 ether);
+            assertEq(fundedEoa.code.length, 0);
+            assertTrue(
+                fundedEoa.codehash != bytes32(0),
+                "funded EOA has nonzero keccak256('') codehash"
+            );
+            bytes memory fundedEoaPayload = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (fundedEoa, fundedEoa.codehash)
+            );
+            vm.prank(beaconOwner);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    PanopticTimelock.BlindUpgradeNotAllowed.selector,
+                    fundedEoa,
+                    fundedEoa.codehash,
+                    fundedEoa.codehash
+                )
+            );
+            timelock.schedule(
+                address(poolBeacon),
+                0,
+                fundedEoaPayload,
+                bytes32(0),
+                bytes32("eoa"),
+                7 days
+            );
+        }
+
+        // 1c) EIP-7702 delegated EOA (0xef0100 || benignImpl) is rejected by PanopticBeacon and PanopticTimelock
+        {
+            address eip7702Eoa = makeAddr("eip7702DelegatedEoa");
+            vm.etch(eip7702Eoa, abi.encodePacked(hex"ef0100", poolBeacon.implementation()));
+            assertEq(eip7702Eoa.code.length, 23);
+
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    PanopticBeacon.BeaconEIP7702Implementation.selector,
+                    eip7702Eoa
+                )
+            );
+            new PanopticBeacon(eip7702Eoa, address(timelock));
+
+            bytes memory eip7702Payload = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (eip7702Eoa, eip7702Eoa.codehash)
+            );
+            vm.prank(beaconOwner);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    PanopticTimelock.BlindUpgradeNotAllowed.selector,
+                    eip7702Eoa,
+                    eip7702Eoa.codehash,
+                    eip7702Eoa.codehash
+                )
+            );
+            timelock.schedule(
+                address(poolBeacon),
+                0,
+                eip7702Payload,
+                bytes32(0),
+                bytes32("7702"),
+                7 days
+            );
+
+            vm.prank(address(timelock));
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    PanopticBeacon.BeaconEIP7702Implementation.selector,
+                    eip7702Eoa
+                )
+            );
+            poolBeacon.upgradeToWithCodehash(eip7702Eoa, eip7702Eoa.codehash);
+        }
 
         // 2) Deployed impl with mismatched codehash is also rejected at schedule time
         address deployedImpl = address(
@@ -1793,6 +1869,34 @@ contract BeaconProxyTest is Test {
         vm.warp(block.timestamp + 7 days);
         timelock.executeBatch(targets, values, payloads, bytes32(0), bytes32(0));
         assertEq(poolBeacon.implementation(), deployedImpl);
+
+        // 4) GRACE_PERIOD expiry: a scheduled op past readyTs + 14 days reverts with OperationExpired
+        {
+            address expiredImpl = address(
+                new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))
+            );
+            payloads[0] = abi.encodeCall(
+                PanopticBeacon.upgradeToWithCodehash,
+                (expiredImpl, expiredImpl.codehash)
+            );
+            bytes32 expSalt = bytes32("expired-op");
+            vm.prank(beaconOwner);
+            timelock.scheduleBatch(targets, values, payloads, bytes32(0), expSalt, 7 days);
+
+            bytes32 expId = timelock.hashOperationBatch(
+                targets,
+                values,
+                payloads,
+                bytes32(0),
+                expSalt
+            );
+            uint256 expiredAt = timelock.getTimestamp(expId) + timelock.GRACE_PERIOD();
+            vm.warp(expiredAt + 1);
+            vm.expectRevert(
+                abi.encodeWithSelector(PanopticTimelock.OperationExpired.selector, expId, expiredAt)
+            );
+            timelock.executeBatch(targets, values, payloads, bytes32(0), expSalt);
+        }
     }
 
     /*//////////////////////////////////////////////////////////////

@@ -157,7 +157,8 @@ python3 script/verify_etherscan.py build-config-v4.json --chain-id 8453 \
 ### Deploying TimelockControllers (7-day Beacons & 3-day RiskEngine)
 
 `build-config-timelock.json` deploys two self-administered `PanopticTimelock` (`TimelockController`) instances at
-deterministic CREATE3 addresses across all chains (open execution after delay; proposer/canceller = respective Safe):
+deterministic CREATE3 addresses across all chains (proposer/canceller/executor restricted to the respective Safe, with
+a 14-day execution `GRACE_PERIOD` after readiness):
 
 | Contract             | Deterministic Address (CREATE3)              | Delay              | Proposer / Canceller                | Governs                                                                   |
 | :------------------- | :------------------------------------------- | :----------------- | :---------------------------------- | :------------------------------------------------------------------------ |

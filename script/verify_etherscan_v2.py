@@ -37,6 +37,12 @@ def _format_abi_arg(type_name, value):
         return "(" + ",".join(_format_abi_arg(t, v) for t, v in zip(parts, value)) + ")"
     if type_name.endswith("[]"):
         return "[" + ",".join(_format_abi_arg(type_name[:-2], v) for v in value) + "]"
+    if type_name == "bytes32":
+        if isinstance(value, str) and value.startswith("0x"):
+            return value
+        if isinstance(value, (bytes, bytearray)):
+            return "0x" + bytes(value).ljust(32, b"\x00").hex()
+        raise TypeError(f"unsupported bytes32 value: {value!r}")
     return str(value)
 
 
@@ -63,14 +69,52 @@ def constructor_args(config, options):
     return out[2:]
 
 
-def standard_json(path, name, runs):
+def standard_json(path, name, runs, libraries=None):
     out = subprocess.run(["forge", "verify-contract", "0x0000000000000000000000000000000000000001", f"{path}:{name}",
                           "--compiler-version", "0.8.28", "--evm-version", EVM, "--optimizer-runs", str(runs),
                           "--chain-id", "1", "--show-standard-json-input"], check=True, capture_output=True, text=True).stdout
     j = json.loads(out[out.index("{"):])
     j["settings"]["optimizer"] = {"enabled": True, "runs": runs}
     j["settings"]["evmVersion"] = EVM
+    if libraries:
+        j["settings"]["libraries"] = libraries
     return j
+
+
+def resolve_libraries(config, opt):
+    """Build solc standard-JSON settings.libraries map from logicContracts / externalLinks."""
+    if not opt.get("links"):
+        return None
+    libs = {}
+    for lib in opt["links"]:
+        if lib in config["logicContracts"]:
+            lib_opt = config["logicContracts"][lib]
+            lib_addr = lib_opt["deployment"]["address"]
+        else:
+            lib_opt = config["externalLinks"][lib]
+            lib_addr = lib_opt["address"]
+        lib_path = lib_opt["path"].removeprefix("./")
+        lib_artifact = lib_opt.get("artifactName", lib)
+        libs.setdefault(lib_path, {})[lib_artifact] = lib_addr
+    return libs
+
+
+def inject_metadata_env(config):
+    """Populate MD_PROPERTIES, MD_INDICES, MD_POINTERS when dataContracts and metadata package exist."""
+    metadata_path = os.path.join("metadata", "out", "MetadataPackage.json")
+    if os.path.exists(metadata_path) and config.get("dataContracts"):
+        metadata = json.load(open(metadata_path))
+        config.setdefault("env", {})["MD_PROPERTIES"] = [prop.encode() for prop in metadata["properties"]]
+        config["env"]["MD_INDICES"] = [[int(idx) for idx in prop_indices] for prop_indices in metadata["indices"]]
+        config["env"]["MD_POINTERS"] = [
+            [
+                (pointer["size"] << 208)
+                + (pointer["start"] << 160)
+                + int(config["dataContracts"][pointer["codeIndex"]]["address"], 16)
+                for pointer in prop_pointers
+            ]
+            for prop_pointers in metadata["pointers"]
+        ]
 
 
 def api(chain_id, key, deadline=None, **params):
@@ -164,7 +208,7 @@ def reconstruct_beacon_proxy_constructor_args(proxy_addr, rpc_url):
     return beacon, packed, encoded[2:]
 
 
-def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex_or_fn, wait_s, config_hint):
+def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex_or_fn, wait_s, config_hint, libraries=None):
     log(f"{label} @ {addr} on chain {chain_id}: asking Etherscan whether it is already verified")
     status = api(chain_id, api_key, module="contract", action="getsourcecode", address=addr)
     src = status.get("result", [{}])[0] if isinstance(status.get("result"), list) else {}
@@ -174,7 +218,7 @@ def verify_one(chain_id, api_key, label, addr, path, artifact, runs, args_hex_or
     log(f"  not verified yet; building the standard-JSON input for {path}:{artifact} "
         f"(solc {COMPILER}, {EVM}, {runs} runs)")
     try:
-        sj = standard_json(path, artifact, runs)
+        sj = standard_json(path, artifact, runs, libraries=libraries)
     except subprocess.CalledProcessError as e:
         print(f"{label} @ {addr} ... FAILED: forge could not produce the standard JSON:\n{(e.stderr or e.stdout).strip()}\n"
               "  (forge needs a solc 0.8.28 artifact in its cache: run "
@@ -271,6 +315,7 @@ def main():
             sys.exit(f"ERROR: --env expects KEY=VALUE, got {item!r}")
         k, v = item.split("=", 1)
         config.setdefault("env", {})[k] = v
+    inject_metadata_env(config)
     failures = 0; pending = 0
     for cname, opt in config["logicContracts"].items():
         if a.contracts and cname not in a.contracts:
@@ -279,7 +324,7 @@ def main():
         ok, is_pending = verify_one(
             a.chain_id, a.api_key, cname, addr, path, artifact, opt["optimizeRuns"],
             lambda c=config, o=opt: constructor_args(c, o),
-            a.wait, a.config
+            a.wait, a.config, libraries=resolve_libraries(config, opt)
         )
         failures += not ok; pending += is_pending
         time.sleep(1)

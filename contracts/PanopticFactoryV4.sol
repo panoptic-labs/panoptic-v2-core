@@ -96,8 +96,10 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
         if (
             _poolBeacon == address(0) ||
             _collateralBeacon == address(0) ||
+            address(_manager) == address(0) ||
             _poolBeacon.code.length == 0 ||
-            _collateralBeacon.code.length == 0
+            _collateralBeacon.code.length == 0 ||
+            address(_manager).code.length == 0
         ) {
             revert Errors.ZeroAddress();
         }
@@ -110,6 +112,12 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
             abi.encodeWithSignature("SFPM()")
         );
         if (!okSfpm || sfpmData.length != 32 || abi.decode(sfpmData, (address)) != address(_SFPM)) {
+            revert Errors.NotPanopticPool();
+        }
+        (bool okCt, bytes memory ctData) = ctImpl.staticcall(
+            abi.encodeWithSignature("borrowIndex()")
+        );
+        if (_poolBeacon == _collateralBeacon || !okCt || ctData.length != 32) {
             revert Errors.NotPanopticPool();
         }
         SFPM = _SFPM;

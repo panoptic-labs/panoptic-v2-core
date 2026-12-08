@@ -2,7 +2,6 @@
   "env": {
     "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f",
     "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
-    "OPEN_EXECUTOR": "0x0000000000000000000000000000000000000000",
     "ZERO_ADMIN": "0x0000000000000000000000000000000000000000"
   },
   "dataContracts": [],
@@ -17,7 +16,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        [604800, ["$BEACON_OWNER"], ["$OPEN_EXECUTOR"], "$ZERO_ADMIN"],
+        [604800, ["$BEACON_OWNER"], ["$BEACON_OWNER"], "$ZERO_ADMIN"],
         ["uint256", "address[]", "address[]", "address"]
       ]
     },
@@ -31,7 +30,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        [259200, ["$RISK_ENGINE_OWNER"], ["$OPEN_EXECUTOR"], "$ZERO_ADMIN"],
+        [259200, ["$RISK_ENGINE_OWNER"], ["$RISK_ENGINE_OWNER"], "$ZERO_ADMIN"],
         ["uint256", "address[]", "address[]", "address"]
       ]
     }

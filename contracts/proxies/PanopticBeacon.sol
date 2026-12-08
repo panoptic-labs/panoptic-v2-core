@@ -42,12 +42,16 @@ contract PanopticBeacon is UpgradeableBeacon, Ownable2Step {
     /// @notice Thrown when a CollateralTracker beacon implementation fails the tracker marker check.
     error BeaconInvalidCollateralTracker(address implementation);
 
+    /// @notice Thrown when an implementation starts with EIP-7702 / EIP-3541 prefix byte `0xef`.
+    error BeaconEIP7702Implementation(address implementation);
+
     /// @param implementation_ Initial implementation contract (`PanopticPoolV2` or `CollateralTrackerV2`)
     /// @param initialOwner Owner authorized to call `upgradeToWithCodehash` (e.g., `BeaconTimelock`)
     constructor(
         address implementation_,
         address initialOwner
     ) UpgradeableBeacon(implementation_, initialOwner) {
+        _rejectEIP7702(implementation_);
         (bool hasSfpm, address sfpm) = _probeSFPM(implementation_);
         if (hasSfpm && sfpm != address(0)) {
             EXPECTED_SFPM = sfpm;
@@ -74,6 +78,7 @@ contract PanopticBeacon is UpgradeableBeacon, Ownable2Step {
         if (newImplementation.code.length == 0) {
             revert BeaconInvalidImplementation(newImplementation);
         }
+        _rejectEIP7702(newImplementation);
         bytes32 actualCodehash = newImplementation.codehash;
         if (expectedCodehash == bytes32(0) || actualCodehash != expectedCodehash) {
             revert BeaconCodehashMismatch(newImplementation, expectedCodehash, actualCodehash);
@@ -119,8 +124,21 @@ contract PanopticBeacon is UpgradeableBeacon, Ownable2Step {
         }
     }
 
-    /// @dev Validates CollateralTracker marker: no non-zero `SFPM()`, `maxDeposit(address(0)) == type(uint104).max`,
-    ///      and `borrowIndex()` succeeds with a 32-byte return value (none of which touch CWIA args).
+    /// @dev Rejects EIP-7702 delegated EOAs (`0xef0100 || address`). By EIP-3541, no valid deployed
+    ///      contract can begin with byte `0xef`.
+    function _rejectEIP7702(address impl) internal view {
+        uint256 firstByte;
+        assembly ("memory-safe") {
+            mstore(0x00, 0)
+            extcodecopy(impl, 0x00, 0, 1)
+            firstByte := byte(0, mload(0x00))
+        }
+        if (firstByte == 0xef) revert BeaconEIP7702Implementation(impl);
+    }
+
+    /// @dev Validates CollateralTracker marker: no non-zero `SFPM()`, `maxDeposit(address(0))`
+    ///      succeeds with a 32-byte return, and `borrowIndex()` succeeds with a 32-byte return
+    ///      (none of which touch CWIA args or pin a specific deposit cap).
     function _validateCollateralTracker(address impl) internal view {
         (bool hasSfpm, address sfpm) = _probeSFPM(impl);
         if (hasSfpm && sfpm != address(0)) {
@@ -130,11 +148,7 @@ contract PanopticBeacon is UpgradeableBeacon, Ownable2Step {
         (bool okMaxDeposit, bytes memory maxDepositData) = impl.staticcall(
             abi.encodeWithSignature("maxDeposit(address)", address(0))
         );
-        if (
-            !okMaxDeposit ||
-            maxDepositData.length != 32 ||
-            abi.decode(maxDepositData, (uint256)) != type(uint104).max
-        ) {
+        if (!okMaxDeposit || maxDepositData.length != 32) {
             revert BeaconInvalidCollateralTracker(impl);
         }
 

@@ -195,6 +195,13 @@ def _resolve_upgrades(config, deployment_info, rpc_url=None, chain_id=1):
             sys.exit(f"ERROR: upgrades[].pools for {target_addr} needs --rpc-url to read the trackers")
 
         if is_beacon:
+            raw_trusted = up.get("trustedRiskEngines", config.get("trustedRiskEngines"))
+            trusted_engines = {_checksum(e) for e in raw_trusted} if raw_trusted is not None else None
+            if pools and trusted_engines is None:
+                print(
+                    f"\033[93mWARNING: beacon upgrade '{name}' lists pools without trustedRiskEngines; "
+                    "pools with untrusted custom IRiskEngines could brick executeBatch via accrueInterest()\033[0m"
+                )
             codehash = up.get("codehash")
             if rpc_url:
                 new_code = _cast("code", impl_addr, "--rpc-url", rpc_url)
@@ -213,7 +220,7 @@ def _resolve_upgrades(config, deployment_info, rpc_url=None, chain_id=1):
                     "implementation": impl_addr,
                     "codehash": codehash,
                     "contract": by_name.get(name),
-                    "pools": [_resolve_beacon_pool(p, target_addr, rpc_url) for p in pools],
+                    "pools": [_resolve_beacon_pool(p, target_addr, rpc_url, trusted_engines) for p in pools],
                 }
             )
         else:
@@ -233,9 +240,15 @@ def _resolve_upgrades(config, deployment_info, rpc_url=None, chain_id=1):
     return resolved
 
 
-def _resolve_beacon_pool(pool, beacon, rpc_url):
-    """The pool's two trackers, after checking the pool or its trackers point to `beacon`."""
+def _resolve_beacon_pool(pool, beacon, rpc_url, trusted_engines=None):
+    """The pool's two trackers, after checking the pool/trackers point to `beacon` and riskEngine is trusted."""
     pool_beacon = _checksum("0x" + _cast("storage", pool, BEACON_SLOT, "--rpc-url", rpc_url)[-40:])
+    engine = _checksum("0x" + _cast("call", pool, "riskEngine()(address)", "--rpc-url", rpc_url)[-40:])
+    if trusted_engines is not None and engine not in trusted_engines:
+        sys.exit(
+            f"ERROR: pool {pool} uses untrusted riskEngine {engine}; "
+            "exclude untrusted riskEngine pools so malicious updateInterestRate() cannot brick executeBatch"
+        )
     ct0 = _checksum("0x" + _cast("call", pool, "collateralToken0()(address)", "--rpc-url", rpc_url)[-40:])
     ct1 = _checksum("0x" + _cast("call", pool, "collateralToken1()(address)", "--rpc-url", rpc_url)[-40:])
     ct0_beacon = _checksum("0x" + _cast("storage", ct0, BEACON_SLOT, "--rpc-url", rpc_url)[-40:])

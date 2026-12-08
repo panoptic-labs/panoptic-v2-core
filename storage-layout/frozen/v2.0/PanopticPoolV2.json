@@ -18,7 +18,7 @@
       "bytes": 32,
       "encoding": "mapping",
       "type": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))",
-      "typeKey": "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage))"
+      "typeKey": "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage))"
     },
     {
       "label": "s_grossPremiumLast",
@@ -63,7 +63,7 @@
       "label": "address",
       "numberOfBytes": 20
     },
-    "t_array(t_userDefinedValueType(LeftRightUnsigned))_storage": {
+    "t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage": {
       "encoding": "inplace",
       "label": "LeftRightUnsigned[4]",
       "numberOfBytes": 128,
@@ -74,12 +74,12 @@
       "label": "bytes32",
       "numberOfBytes": 32
     },
-    "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage))": {
+    "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage))": {
       "encoding": "mapping",
       "label": "mapping(address => mapping(TokenId => LeftRightUnsigned[4]))",
       "numberOfBytes": 32,
       "key": "t_address",
-      "value": "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage)"
+      "value": "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage)"
     },
     "t_mapping(t_address,t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance)))": {
       "encoding": "mapping",
@@ -102,12 +102,12 @@
       "key": "t_bytes32",
       "value": "t_userDefinedValueType(LeftRightUnsigned)"
     },
-    "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))_storage)": {
+    "t_mapping(t_userDefinedValueType(TokenId),t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage)": {
       "encoding": "mapping",
       "label": "mapping(TokenId => LeftRightUnsigned[4])",
       "numberOfBytes": 32,
       "key": "t_userDefinedValueType(TokenId)",
-      "value": "t_array(t_userDefinedValueType(LeftRightUnsigned))_storage"
+      "value": "t_array(t_userDefinedValueType(LeftRightUnsigned))4_storage"
     },
     "t_mapping(t_userDefinedValueType(TokenId),t_userDefinedValueType(PositionBalance))": {
       "encoding": "mapping",

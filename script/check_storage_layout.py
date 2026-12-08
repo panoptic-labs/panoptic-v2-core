@@ -26,12 +26,12 @@ import sys
 from pathlib import Path
 
 FROZEN_ROOT = Path("storage-layout/frozen")
-AST_ID_SUFFIX_RE = re.compile(r"\)\d+")
+AST_ID_SUFFIX_RE = re.compile(r"(\([A-Za-z_$][A-Za-z0-9_$.]*\))\d+")
 
 
 def _normalize_type_key(type_key: str) -> str:
     """Strip volatile solc AST numeric IDs from type keys while preserving full structure."""
-    return AST_ID_SUFFIX_RE.sub(")", type_key)
+    return AST_ID_SUFFIX_RE.sub(r"\1", type_key)
 
 
 def _normalize_types(raw_types: dict, referenced: set[str]) -> dict:
