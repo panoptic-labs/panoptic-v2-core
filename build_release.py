@@ -214,14 +214,18 @@ for contract_name, options in config["logicContracts"].items():
         )
 
     if "constructorArgs" in options:
-        for i, arg in enumerate(options["constructorArgs"][0]):
-            if type(arg) is str:
-                if arg[0] == "@":
-                    options["constructorArgs"][0][i] = config["logicContracts"][
-                        arg[1:]
-                    ]["deployment"]["address"]
-                elif arg[0] == "$":
-                    options["constructorArgs"][0][i] = config["env"][arg[1:]]
+        def _resolve(val):
+            if isinstance(val, str):
+                if val.startswith("@"):
+                    return config["logicContracts"][val[1:]]["deployment"]["address"]
+                if val.startswith("$"):
+                    return config["env"][val[1:]]
+                return val
+            if isinstance(val, list):
+                return [_resolve(item) for item in val]
+            return val
+
+        options["constructorArgs"][0] = _resolve(options["constructorArgs"][0])
         deploymentInfo["logicContracts"][len(deploymentInfo["logicContracts"]) - 1][
             "initcode"
         ] += _abi_encode(options["constructorArgs"][1], options["constructorArgs"][0])

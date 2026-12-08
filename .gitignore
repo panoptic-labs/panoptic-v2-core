@@ -29,4 +29,5 @@ docs
 safe-txns
 safe-txns-*
 deployment-info-beacon-*.json
+deployment-info-timelock*.json
 scratch

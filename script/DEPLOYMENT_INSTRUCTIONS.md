@@ -143,6 +143,26 @@ python3 build_release.py build-config-v4.json deployment-info-v4-base.json \
   --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b
 ```
 
+### Deploying TimelockControllers (7-day Beacons & 3-day RiskEngine)
+
+`build-config-timelock.json` deploys two self-administered `PanopticTimelock` (`TimelockController`) instances at
+deterministic CREATE3 addresses across all chains (open execution after delay; proposer/canceller = respective Safe):
+
+| Contract             | Deterministic Address (CREATE3)              | Delay              | Proposer / Canceller                | Governs                                                                   |
+| :------------------- | :------------------------------------------- | :----------------- | :---------------------------------- | :------------------------------------------------------------------------ |
+| `BeaconTimelock`     | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` | 7 days (`604800`s) | `BEACON_OWNER` (`0x3657…400f`)      | `CollateralTrackerBeacon`, `PanopticPoolV3Beacon`, `PanopticPoolV4Beacon` |
+| `RiskEngineTimelock` | `0x00000000000071ad5F5145e68460BD4b82c9C476` | 3 days (`259200`s) | `RISK_ENGINE_OWNER` (`0x8DFE…3221`) | `RiskEngineProxy` `ProxyAdmin`s                                           |
+
+```bash
+python3 build_release.py build-config-timelock.json
+python3 gen_safetx.py deployment-info-timelock.json safe-txns-timelock --chain-id 1
+```
+
+After verifying `hasRole(PROPOSER_ROLE, ...)` and `getMinDelay()` on-chain:
+
+1. From `BEACON_OWNER` (`0x3657…400f`), call `transferOwnership(0x00000000000070C2f16d658cad7EB7Ce1CD69A6C)` on all three beacons.
+2. From `RISK_ENGINE_OWNER` (`0x8DFE…3221`), call `transferOwnership(0x00000000000071ad5F5145e68460BD4b82c9C476)` on each `RiskEngineProxy`'s `ProxyAdmin`.
+
 ## RiskEngine proxy
 
 Every RiskEngine is deployed behind `contracts/RiskEngineProxy.sol`, an OpenZeppelin v5
