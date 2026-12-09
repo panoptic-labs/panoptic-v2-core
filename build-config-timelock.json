@@ -16,7 +16,7 @@
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
-        [604800, ["$BEACON_OWNER"], ["$BEACON_OWNER"], "$ZERO_ADMIN"],
+        [259200, ["$BEACON_OWNER"], ["$BEACON_OWNER"], "$ZERO_ADMIN"],
         ["uint256", "address[]", "address[]", "address"]
       ]
     },

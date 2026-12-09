@@ -132,7 +132,7 @@ contract DeployProtocol is Script {
         address[] memory executors = new address[](1);
         executors[0] = beaconProposer;
         address beaconTimelock = address(
-            new TimelockController(7 days, proposers, executors, address(0))
+            new TimelockController(3 days, proposers, executors, address(0))
         );
 
         address collateralBeacon = address(

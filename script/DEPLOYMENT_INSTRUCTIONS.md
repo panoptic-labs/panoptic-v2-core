@@ -99,7 +99,7 @@ Generated outputs:
 | `PanopticFactoryV4Proxy`                   | `0x000000000000012CE154Fcf812A95F5111a6A636` | `PanopticFactoryV4` (`0x000000000000fc0d…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
 
 **Deploy `build-config-timelock.json` first** so `BeaconTimelock` (`0x00000000000070C2f16d658cad7EB7Ce1CD69A6C`,
-7-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the proxies, beacons, and factories. All
+3-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the proxies, beacons, and factories. All
 three `UpgradeableBeacon`s and all four `TransparentUpgradeableProxy` `ProxyAdmin`s (for `SFPMV3`, `SFPMV4`,
 `PanopticFactoryV3`, and `PanopticFactoryV4`) take `BEACON_TIMELOCK` directly as `initialOwner`. Coordinated upgrades
 execute atomically via `TimelockController.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
@@ -153,14 +153,14 @@ python3 script/verify_etherscan.py build-config-v4.json --chain-id 8453 \
   --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b --etherscan-api-key $ETHERSCAN_API_KEY
 ```
 
-### Deploying TimelockControllers (7-day Beacons & 3-day RiskEngine)
+### Deploying TimelockControllers (3-day Beacons & 3-day RiskEngine)
 
 `build-config-timelock.json` deploys two self-administered OpenZeppelin `TimelockController` instances at
 deterministic CREATE3 addresses across all chains (proposer/canceller/executor restricted to the respective Safe):
 
 | Contract             | Deterministic Address (CREATE3)              | Delay              | Proposer / Canceller                | Governs                                                                   |
 | :------------------- | :------------------------------------------- | :----------------- | :---------------------------------- | :------------------------------------------------------------------------ |
-| `BeaconTimelock`     | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` | 7 days (`604800`s) | `BEACON_OWNER` (`0x3657…400f`)      | `CollateralTrackerBeacon`, `PanopticPoolV3Beacon`, `PanopticPoolV4Beacon` |
+| `BeaconTimelock`     | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` | 3 days (`259200`s) | `BEACON_OWNER` (`0x3657…400f`)      | `CollateralTrackerBeacon`, `PanopticPoolV3Beacon`, `PanopticPoolV4Beacon` |
 | `RiskEngineTimelock` | `0x00000000000071ad5F5145e68460BD4b82c9C476` | 3 days (`259200`s) | `RISK_ENGINE_OWNER` (`0x8DFE…3221`) | `RiskEngineProxy` `ProxyAdmin`s                                           |
 
 ```bash
@@ -186,12 +186,12 @@ ETHERSCAN_API_KEY=... python3 script/verify_etherscan_v2.py --beacon-proxy <POOL
 ### Upgrading `UpgradeableBeacon`s via `gen_upgrade_safetx.py`
 
 In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. For ordinary
-upgrades, deploy and verify the new implementation before scheduling so the bytecode is public during the 7-day delay:
+upgrades, deploy and verify the new implementation before scheduling so the bytecode is public during the 3-day delay:
 
 ```bash
 python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json \
   deployment-info-beacon-upgrade.json safe-txns-beacon-upgrade \
-  --timelock 0x00000000000070C2f16d658cad7EB7Ce1CD69A6C --delay 604800 --rpc-url $RPC_URL
+  --timelock 0x00000000000070C2f16d658cad7EB7Ce1CD69A6C --delay 259200 --rpc-url $RPC_URL
 ```
 
 ## RiskEngine proxy
