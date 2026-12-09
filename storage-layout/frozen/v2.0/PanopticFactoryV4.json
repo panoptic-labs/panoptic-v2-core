@@ -1,0 +1,164 @@
+{
+  "version": "v2.0",
+  "contract": "PanopticFactoryV4",
+  "storage": [
+    {
+      "label": "metadata",
+      "slot": 0,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => mapping(uint256 => Pointer))",
+      "typeKey": "t_mapping(t_bytes32,t_mapping(t_uint256,t_userDefinedValueType(Pointer)))"
+    },
+    {
+      "label": "name",
+      "slot": 1,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "bytes",
+      "type": "string",
+      "typeKey": "t_string_storage"
+    },
+    {
+      "label": "symbol",
+      "slot": 2,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "bytes",
+      "type": "string",
+      "typeKey": "t_string_storage"
+    },
+    {
+      "label": "_ownerOf",
+      "slot": 3,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(uint256 => address)",
+      "typeKey": "t_mapping(t_uint256,t_address)"
+    },
+    {
+      "label": "_balanceOf",
+      "slot": 4,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => uint256)",
+      "typeKey": "t_mapping(t_address,t_uint256)"
+    },
+    {
+      "label": "getApproved",
+      "slot": 5,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(uint256 => address)",
+      "typeKey": "t_mapping(t_uint256,t_address)"
+    },
+    {
+      "label": "isApprovedForAll",
+      "slot": 6,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(address => bool))",
+      "typeKey": "t_mapping(t_address,t_mapping(t_address,t_bool))"
+    },
+    {
+      "label": "s_getPanopticPool",
+      "slot": 7,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => contract PanopticPoolV2)",
+      "typeKey": "t_mapping(t_bytes32,t_contract(PanopticPoolV2))"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": 20
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": 1
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": 32
+    },
+    "t_contract(PanopticPoolV2)": {
+      "encoding": "inplace",
+      "label": "contract PanopticPoolV2",
+      "numberOfBytes": 20
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_mapping(t_address,t_bool))": {
+      "encoding": "mapping",
+      "label": "mapping(address => mapping(address => bool))",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_address,t_bool)"
+    },
+    "t_mapping(t_address,t_uint256)": {
+      "encoding": "mapping",
+      "label": "mapping(address => uint256)",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_bytes32,t_contract(PanopticPoolV2))": {
+      "encoding": "mapping",
+      "label": "mapping(bytes32 => contract PanopticPoolV2)",
+      "numberOfBytes": 32,
+      "key": "t_bytes32",
+      "value": "t_contract(PanopticPoolV2)"
+    },
+    "t_mapping(t_bytes32,t_mapping(t_uint256,t_userDefinedValueType(Pointer)))": {
+      "encoding": "mapping",
+      "label": "mapping(bytes32 => mapping(uint256 => Pointer))",
+      "numberOfBytes": 32,
+      "key": "t_bytes32",
+      "value": "t_mapping(t_uint256,t_userDefinedValueType(Pointer))"
+    },
+    "t_mapping(t_uint256,t_address)": {
+      "encoding": "mapping",
+      "label": "mapping(uint256 => address)",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_address"
+    },
+    "t_mapping(t_uint256,t_userDefinedValueType(Pointer))": {
+      "encoding": "mapping",
+      "label": "mapping(uint256 => Pointer)",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_userDefinedValueType(Pointer)"
+    },
+    "t_string_storage": {
+      "encoding": "bytes",
+      "label": "string",
+      "numberOfBytes": 32
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(Pointer)": {
+      "encoding": "inplace",
+      "label": "Pointer",
+      "numberOfBytes": 32
+    }
+  }
+}

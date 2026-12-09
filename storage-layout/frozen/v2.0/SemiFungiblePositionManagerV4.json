@@ -1,0 +1,224 @@
+{
+  "version": "v2.0",
+  "contract": "SemiFungiblePositionManagerV4",
+  "storage": [
+    {
+      "label": "balanceOf",
+      "slot": 0,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(uint256 => uint256))",
+      "typeKey": "t_mapping(t_address,t_mapping(t_uint256,t_uint256))"
+    },
+    {
+      "label": "isApprovedForAll",
+      "slot": 1,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(address => mapping(address => bool))",
+      "typeKey": "t_mapping(t_address,t_mapping(t_address,t_bool))"
+    },
+    {
+      "label": "s_V4toSFPMIdData",
+      "slot": 2,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(PoolId => mapping(uint256 => PoolData))",
+      "typeKey": "t_mapping(t_userDefinedValueType(PoolId),t_mapping(t_uint256,t_userDefinedValueType(PoolData)))"
+    },
+    {
+      "label": "s_poolIdToKey",
+      "slot": 3,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(uint64 => struct PoolKey)",
+      "typeKey": "t_mapping(t_uint64,t_struct(PoolKey)_storage)"
+    },
+    {
+      "label": "s_accountLiquidity",
+      "slot": 4,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => LeftRightUnsigned)",
+      "typeKey": "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))"
+    },
+    {
+      "label": "s_accountPremiumOwed",
+      "slot": 5,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => LeftRightUnsigned)",
+      "typeKey": "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))"
+    },
+    {
+      "label": "s_accountPremiumGross",
+      "slot": 6,
+      "offset": 0,
+      "bytes": 32,
+      "encoding": "mapping",
+      "type": "mapping(bytes32 => LeftRightUnsigned)",
+      "typeKey": "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": 20
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": 1
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": 32
+    },
+    "t_contract(IHooks)": {
+      "encoding": "inplace",
+      "label": "contract IHooks",
+      "numberOfBytes": 20
+    },
+    "t_int24": {
+      "encoding": "inplace",
+      "label": "int24",
+      "numberOfBytes": 3
+    },
+    "t_mapping(t_address,t_bool)": {
+      "encoding": "mapping",
+      "label": "mapping(address => bool)",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_bool"
+    },
+    "t_mapping(t_address,t_mapping(t_address,t_bool))": {
+      "encoding": "mapping",
+      "label": "mapping(address => mapping(address => bool))",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_address,t_bool)"
+    },
+    "t_mapping(t_address,t_mapping(t_uint256,t_uint256))": {
+      "encoding": "mapping",
+      "label": "mapping(address => mapping(uint256 => uint256))",
+      "numberOfBytes": 32,
+      "key": "t_address",
+      "value": "t_mapping(t_uint256,t_uint256)"
+    },
+    "t_mapping(t_bytes32,t_userDefinedValueType(LeftRightUnsigned))": {
+      "encoding": "mapping",
+      "label": "mapping(bytes32 => LeftRightUnsigned)",
+      "numberOfBytes": 32,
+      "key": "t_bytes32",
+      "value": "t_userDefinedValueType(LeftRightUnsigned)"
+    },
+    "t_mapping(t_uint256,t_uint256)": {
+      "encoding": "mapping",
+      "label": "mapping(uint256 => uint256)",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_uint256"
+    },
+    "t_mapping(t_uint256,t_userDefinedValueType(PoolData))": {
+      "encoding": "mapping",
+      "label": "mapping(uint256 => PoolData)",
+      "numberOfBytes": 32,
+      "key": "t_uint256",
+      "value": "t_userDefinedValueType(PoolData)"
+    },
+    "t_mapping(t_uint64,t_struct(PoolKey)_storage)": {
+      "encoding": "mapping",
+      "label": "mapping(uint64 => struct PoolKey)",
+      "numberOfBytes": 32,
+      "key": "t_uint64",
+      "value": "t_struct(PoolKey)_storage"
+    },
+    "t_mapping(t_userDefinedValueType(PoolId),t_mapping(t_uint256,t_userDefinedValueType(PoolData)))": {
+      "encoding": "mapping",
+      "label": "mapping(PoolId => mapping(uint256 => PoolData))",
+      "numberOfBytes": 32,
+      "key": "t_userDefinedValueType(PoolId)",
+      "value": "t_mapping(t_uint256,t_userDefinedValueType(PoolData))"
+    },
+    "t_struct(PoolKey)_storage": {
+      "encoding": "inplace",
+      "label": "struct PoolKey",
+      "numberOfBytes": 96,
+      "members": [
+        {
+          "label": "currency0",
+          "slot": 0,
+          "offset": 0,
+          "type": "t_userDefinedValueType(Currency)"
+        },
+        {
+          "label": "currency1",
+          "slot": 1,
+          "offset": 0,
+          "type": "t_userDefinedValueType(Currency)"
+        },
+        {
+          "label": "fee",
+          "slot": 1,
+          "offset": 20,
+          "type": "t_uint24"
+        },
+        {
+          "label": "tickSpacing",
+          "slot": 1,
+          "offset": 23,
+          "type": "t_int24"
+        },
+        {
+          "label": "hooks",
+          "slot": 2,
+          "offset": 0,
+          "type": "t_contract(IHooks)"
+        }
+      ]
+    },
+    "t_uint24": {
+      "encoding": "inplace",
+      "label": "uint24",
+      "numberOfBytes": 3
+    },
+    "t_uint256": {
+      "encoding": "inplace",
+      "label": "uint256",
+      "numberOfBytes": 32
+    },
+    "t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": 8
+    },
+    "t_userDefinedValueType(Currency)": {
+      "encoding": "inplace",
+      "label": "Currency",
+      "numberOfBytes": 20
+    },
+    "t_userDefinedValueType(LeftRightUnsigned)": {
+      "encoding": "inplace",
+      "label": "LeftRightUnsigned",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(PoolData)": {
+      "encoding": "inplace",
+      "label": "PoolData",
+      "numberOfBytes": 32
+    },
+    "t_userDefinedValueType(PoolId)": {
+      "encoding": "inplace",
+      "label": "PoolId",
+      "numberOfBytes": 32
+    }
+  }
+}

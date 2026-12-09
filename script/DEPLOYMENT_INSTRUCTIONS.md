@@ -91,14 +91,17 @@ Generated outputs:
 | Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_TIMELOCK`)            |
 | :----------------------------------------- | :------------------------------------------- | :-------------------------------------------- | :------------------------------------------- |
 | `CollateralTrackerBeacon` (shared V3 & V4) | `0x000000000000b0Cdd214dBF1D4cA3Aa124c26336` | `CollateralTrackerV2` (`0x0000000000001d9c…`) | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
-| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000155f…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
-| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x0000000000001354…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
-| `PanopticFactoryV3` (beacon-backed)        | `0x000000000000010Dd64d8fA43F47dCA1fC566C1d` | —                                             | —                                            |
-| `PanopticFactoryV4` (beacon-backed)        | `0x000000000000012CE154Fcf812A95F5111a6A636` | —                                             | —                                            |
+| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000fb2D…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x000000000000FB87…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `SemiFungiblePositionManagerV3Proxy`       | `0x0000000000000190c42e22C0f3b72bb8f988b0e6` | `SFPMV3` (`0x000000000000f893…`)              | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `SemiFungiblePositionManagerV4Proxy`       | `0x00000000000001C0d43b34Ca07ebD7f936ef7939` | `SFPMV4` (`0x000000000000FACD…`)              | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticFactoryV3Proxy`                   | `0x000000000000010Dd64d8fA43F47dCA1fC566C1d` | `PanopticFactoryV3` (`0x000000000000FbEd…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticFactoryV4Proxy`                   | `0x000000000000012CE154Fcf812A95F5111a6A636` | `PanopticFactoryV4` (`0x000000000000fc0d…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
 
 **Deploy `build-config-timelock.json` first** so `BeaconTimelock` (`0x00000000000070C2f16d658cad7EB7Ce1CD69A6C`,
-7-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the beacons and factories. All three
-`UpgradeableBeacon`s take `BEACON_TIMELOCK` directly as `initialOwner`. Coordinated pool + collateral tracker upgrades
+7-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the proxies, beacons, and factories. All
+three `UpgradeableBeacon`s and all four `TransparentUpgradeableProxy` `ProxyAdmin`s (for `SFPMV3`, `SFPMV4`,
+`PanopticFactoryV3`, and `PanopticFactoryV4`) take `BEACON_TIMELOCK` directly as `initialOwner`. Coordinated upgrades
 execute atomically via `TimelockController.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
 
 ### Deploying beacons + new factories on already-deployed chains (Mainnet & Robinhood Chain)

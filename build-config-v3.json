@@ -143,29 +143,43 @@
         ["address", "address"]
       ]
     },
-    "PanopticPoolV2": {
-      "path": "./contracts/PanopticPool.sol",
-      "deployment": {
-        "address": "0x000000000000155f9860E155A779992Cde7E7449",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1abff4881d91664004af9487b",
-        "nonce": 5
-      },
-      "optimizeRuns": 133,
-      "links": ["InteractionHelper", "PanopticMath"],
-      "constructorArgs": [["@SemiFungiblePositionManagerV3"], ["address"]]
-    },
     "SemiFungiblePositionManagerV3": {
       "path": "./contracts/SemiFungiblePositionManagerV3.sol",
       "deployment": {
-        "address": "0x00000000000005E4693aDc8Ec0f12D686f728198",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a19680410649b002037da5dcfa",
-        "nonce": 4
+        "address": "0x000000000000f893CEE070d72ec7418e6dE2c602",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1a9d14047efd1cd024157f363",
+        "nonce": 11
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
         ["$UNIV3_FACTORY", 2100000000000000000000, 10000],
         ["address", "uint256", "uint256"]
       ]
+    },
+    "SemiFungiblePositionManagerV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x0000000000000190c42e22C0f3b72bb8f988b0e6",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a117f487b133125e00ab8d6f12",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@SemiFungiblePositionManagerV3", "$BEACON_TIMELOCK", "0x"],
+        ["address", "address", "bytes"]
+      ]
+    },
+    "PanopticPoolV2": {
+      "path": "./contracts/PanopticPool.sol",
+      "deployment": {
+        "address": "0x000000000000fb2D57fc55f94a69cFfD01d13268",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1dbaed5d669542c00be880218",
+        "nonce": 15
+      },
+      "optimizeRuns": 133,
+      "links": ["InteractionHelper", "PanopticMath"],
+      "constructorArgs": [["@SemiFungiblePositionManagerV3Proxy"], ["address"]]
     },
     "CollateralTrackerBeacon": {
       "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
@@ -198,23 +212,37 @@
     "PanopticFactoryV3": {
       "path": "./contracts/PanopticFactoryV3.sol",
       "deployment": {
-        "address": "0x000000000000010Dd64d8fA43F47dCA1fC566C1d",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a154610bbd7d1957008fe78a3c",
-        "nonce": 11
+        "address": "0x000000000000FbEd71Cf013770F078B1cD241431",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1bd68c041d8203d00ee60c218",
+        "nonce": 21
       },
       "optimizeRuns": 9999999,
       "links": ["PanopticMath"],
       "constructorArgs": [
         [
-          "@SemiFungiblePositionManagerV3",
+          "@SemiFungiblePositionManagerV3Proxy",
           "$UNIV3_FACTORY",
           "@PanopticPoolV3Beacon",
           "@CollateralTrackerBeacon",
-          "$MD_PROPERTIES",
-          "$MD_INDICES",
-          "$MD_POINTERS"
+          [],
+          [],
+          []
         ],
         ["address", "address", "address", "address", "bytes32[]", "uint256[][]", "uint256[][]"]
+      ]
+    },
+    "PanopticFactoryV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x000000000000010Dd64d8fA43F47dCA1fC566C1d",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a154610bbd7d1957008fe78a3c",
+        "nonce": 11
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticFactoryV3", "$BEACON_TIMELOCK", "$MD_FACTORY_INIT_DATA"],
+        ["address", "address", "bytes"]
       ]
     }
   }

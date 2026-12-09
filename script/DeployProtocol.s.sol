@@ -20,7 +20,9 @@ import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {FactoryNFT} from "@base/FactoryNFT.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -94,13 +96,6 @@ contract DeployProtocol is Script {
             }
         }
 
-        SemiFungiblePositionManagerV4 sfpm = new SemiFungiblePositionManagerV4(
-            uniPoolManager,
-            21 * 10 ** 20,
-            21 * 10 ** 20,
-            10000
-        );
-
         PanopticGuardian panopticGuardian = new PanopticGuardian(
             vm.envAddress("GUARDIAN_ADMIN"),
             vm.envAddress("TREASURER")
@@ -116,7 +111,7 @@ contract DeployProtocol is Script {
         // risk engine HIGH
         new RiskEngineV2(4_500_000, 2_250_000, 128, 5_000_000, 9_000_000);
         */
-        _deployFactories(uniPoolManager, uniV3Factory, sfpm, props, indices, pointers);
+        _deployFactories(uniPoolManager, uniV3Factory, props, indices, pointers);
 
         //new PanopticHelper(ISemiFungiblePositionManager(address(sfpm)));
 
@@ -127,7 +122,6 @@ contract DeployProtocol is Script {
     function _deployFactories(
         IPoolManager uniPoolManager,
         IUniswapV3Factory uniV3Factory,
-        SemiFungiblePositionManagerV4 sfpm,
         bytes32[] memory props,
         uint256[][] memory indices,
         Pointer[][] memory pointers
@@ -145,26 +139,59 @@ contract DeployProtocol is Script {
             new UpgradeableBeacon(address(new CollateralTrackerV2()), beaconTimelock)
         );
 
+        bytes memory factoryInitData = abi.encodeCall(
+            FactoryNFT.initialize,
+            (props, indices, pointers)
+        );
+
+        // V4: proxied SFPM -> PanopticPoolV2 impl -> PoolV4Beacon -> proxied FactoryV4
+        SemiFungiblePositionManagerV4 sfpmV4 = SemiFungiblePositionManagerV4(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(
+                        new SemiFungiblePositionManagerV4(
+                            uniPoolManager,
+                            21 * 10 ** 20,
+                            21 * 10 ** 20,
+                            10000
+                        )
+                    ),
+                    beaconTimelock,
+                    ""
+                )
+            )
+        );
         address poolV4Beacon = address(
             new UpgradeableBeacon(
-                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
                 beaconTimelock
             )
         );
-        new PanopticFactoryV4(
-            sfpm,
-            uniPoolManager,
-            poolV4Beacon,
-            collateralBeacon,
-            props,
-            indices,
-            pointers
+        new TransparentUpgradeableProxy(
+            address(
+                new PanopticFactoryV4(
+                    sfpmV4,
+                    uniPoolManager,
+                    poolV4Beacon,
+                    collateralBeacon,
+                    new bytes32[](0),
+                    new uint256[][](0),
+                    new Pointer[][](0)
+                )
+            ),
+            beaconTimelock,
+            factoryInitData
         );
 
-        SemiFungiblePositionManagerV3 sfpmV3 = new SemiFungiblePositionManagerV3(
-            uniV3Factory,
-            21 * 10 ** 20,
-            10000
+        // V3: proxied SFPM -> PanopticPoolV2 impl -> PoolV3Beacon -> proxied FactoryV3
+        SemiFungiblePositionManagerV3 sfpmV3 = SemiFungiblePositionManagerV3(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(new SemiFungiblePositionManagerV3(uniV3Factory, 21 * 10 ** 20, 10000)),
+                    beaconTimelock,
+                    ""
+                )
+            )
         );
         address poolV3Beacon = address(
             new UpgradeableBeacon(
@@ -172,14 +199,20 @@ contract DeployProtocol is Script {
                 beaconTimelock
             )
         );
-        new PanopticFactoryV3(
-            sfpmV3,
-            uniV3Factory,
-            poolV3Beacon,
-            collateralBeacon,
-            props,
-            indices,
-            pointers
+        new TransparentUpgradeableProxy(
+            address(
+                new PanopticFactoryV3(
+                    sfpmV3,
+                    uniV3Factory,
+                    poolV3Beacon,
+                    collateralBeacon,
+                    new bytes32[](0),
+                    new uint256[][](0),
+                    new Pointer[][](0)
+                )
+            ),
+            beaconTimelock,
+            factoryInitData
         );
     }
 

@@ -131,6 +131,20 @@ if metadata is not None and config.get("dataContracts"):
             metadata["pointers"],
         )
     )
+    if not dry_run:
+        config["env"]["MD_FACTORY_INIT_DATA"] = subprocess.run(
+            [
+                "cast",
+                "calldata",
+                "initialize(bytes32[],uint256[][],uint256[][])",
+                _format_abi_arg("bytes32[]", config["env"]["MD_PROPERTIES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_INDICES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_POINTERS"]),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
 
 deploymentInfo = {"dataContracts": [], "logicContracts": []}
 

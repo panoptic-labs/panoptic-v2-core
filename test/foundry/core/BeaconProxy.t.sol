@@ -3,9 +3,12 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TransparentUpgradeableProxy, ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {FactoryNFT} from "@base/FactoryNFT.sol";
 import {CREATE3} from "solady/utils/CREATE3.sol";
 import {ClonesWithImmutableArgs} from "clones-with-immutable-args/ClonesWithImmutableArgs.sol";
 
@@ -52,6 +55,81 @@ contract PanopticPoolV2Upgraded is PanopticPoolV2 {
 
 /// @dev Trivial upgraded CollateralTracker implementation preserving identical storage layout.
 contract CollateralTrackerV2Upgraded is CollateralTrackerV2 {
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Trivial upgraded SFPM V4 implementation preserving identical storage layout.
+contract SFPMV4Upgraded is SemiFungiblePositionManagerV4 {
+    constructor(
+        IPoolManager poolManager,
+        uint256 minFill,
+        uint256 nativeFill,
+        uint256 supplyMult
+    ) SemiFungiblePositionManagerV4(poolManager, minFill, nativeFill, supplyMult) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Trivial upgraded SFPM V3 implementation preserving identical storage layout.
+contract SFPMV3Upgraded is SemiFungiblePositionManagerV3 {
+    constructor(
+        IUniswapV3Factory factory,
+        uint256 minFill,
+        uint256 supplyMult
+    ) SemiFungiblePositionManagerV3(factory, minFill, supplyMult) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Trivial upgraded PanopticFactoryV4 implementation preserving identical storage layout.
+contract PanopticFactoryV4Upgraded is PanopticFactoryV4 {
+    constructor(
+        SemiFungiblePositionManagerV4 _SFPM,
+        IPoolManager _manager,
+        address _poolBeacon,
+        address _collateralBeacon
+    )
+        PanopticFactoryV4(
+            _SFPM,
+            _manager,
+            _poolBeacon,
+            _collateralBeacon,
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        )
+    {}
+
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
+/// @dev Trivial upgraded PanopticFactoryV3 implementation preserving identical storage layout.
+contract PanopticFactoryV3Upgraded is PanopticFactoryV3 {
+    constructor(
+        SemiFungiblePositionManagerV3 _SFPM,
+        IUniswapV3Factory _univ3Factory,
+        address _poolBeacon,
+        address _collateralBeacon
+    )
+        PanopticFactoryV3(
+            _SFPM,
+            _univ3Factory,
+            _poolBeacon,
+            _collateralBeacon,
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        )
+    {}
+
     function version() external pure returns (uint256) {
         return 2;
     }
@@ -2343,6 +2421,280 @@ contract BeaconProxyTest is Test {
         assertEq(pp.numberOfLegs(alice), 0);
         pp.collateralToken0().withdraw(25 ether, alice, alice);
         vm.stopPrank();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      23. PROXIED SFPM & FACTORY (V4 & V3): INIT & TIMELOCK UPGRADE
+    //////////////////////////////////////////////////////////////*/
+
+    function _proxyAdminOf(address proxy) internal view returns (ProxyAdmin) {
+        return ProxyAdmin(address(uint160(uint256(vm.load(proxy, ERC1967Utils.ADMIN_SLOT)))));
+    }
+
+    function _upgradeTwoProxies(
+        TimelockController timelock,
+        address proxyA,
+        address implA,
+        address proxyB,
+        address implB,
+        bytes32 salt
+    ) internal {
+        address[] memory targets = new address[](2);
+        targets[0] = address(_proxyAdminOf(proxyA));
+        targets[1] = address(_proxyAdminOf(proxyB));
+        uint256[] memory values = new uint256[](2);
+        bytes[] memory payloads = new bytes[](2);
+        payloads[0] = abi.encodeCall(
+            ProxyAdmin.upgradeAndCall,
+            (ITransparentUpgradeableProxy(proxyA), implA, "")
+        );
+        payloads[1] = abi.encodeCall(
+            ProxyAdmin.upgradeAndCall,
+            (ITransparentUpgradeableProxy(proxyB), implB, "")
+        );
+
+        vm.prank(beaconOwner);
+        timelock.scheduleBatch(targets, values, payloads, bytes32(0), salt, 7 days);
+        vm.warp(block.timestamp + 7 days);
+        timelock.executeBatch(targets, values, payloads, bytes32(0), salt);
+    }
+
+    function test_ProxiedSFPMAndFactory_V4_InitAndLiveUpgrade() public {
+        TimelockController timelock;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = beaconOwner;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0);
+            timelock = new TimelockController(7 days, proposers, executors, address(0));
+        }
+
+        // Deploy SFPM V4 behind TransparentUpgradeableProxy
+        SemiFungiblePositionManagerV4 sfpmImplV1 = new SemiFungiblePositionManagerV4(
+            IPoolManager(address(manager)),
+            10 ** 13,
+            10 ** 13,
+            0
+        );
+        TransparentUpgradeableProxy sfpmProxy = new TransparentUpgradeableProxy(
+            address(sfpmImplV1),
+            address(timelock),
+            ""
+        );
+        SemiFungiblePositionManagerV4 proxiedSfpm = SemiFungiblePositionManagerV4(
+            address(sfpmProxy)
+        );
+
+        // Deploy beacons pointing to PoolV2 (bound to proxied SFPM) & CollateralTrackerV2
+        UpgradeableBeacon pBeacon = new UpgradeableBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(proxiedSfpm)))),
+            address(timelock)
+        );
+        UpgradeableBeacon ctBeacon = new UpgradeableBeacon(
+            address(new CollateralTrackerV2()),
+            address(timelock)
+        );
+
+        // Deploy PanopticFactoryV4 behind TransparentUpgradeableProxy with atomic initialize()
+        PanopticFactoryV4 facImplV1 = new PanopticFactoryV4(
+            proxiedSfpm,
+            IPoolManager(address(manager)),
+            address(pBeacon),
+            address(ctBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+
+        // Implementation itself cannot be re-initialized
+        vm.expectRevert(Errors.AlreadyInitialized.selector);
+        facImplV1.initialize(new bytes32[](0), new uint256[][](0), new Pointer[][](0));
+
+        TransparentUpgradeableProxy facProxy = new TransparentUpgradeableProxy(
+            address(facImplV1),
+            address(timelock),
+            abi.encodeCall(
+                FactoryNFT.initialize,
+                (new bytes32[](0), new uint256[][](0), new Pointer[][](0))
+            )
+        );
+        PanopticFactoryV4 proxiedFactory = PanopticFactoryV4(address(facProxy));
+
+        assertEq(proxiedFactory.name(), "Panoptic V2 Factory Deployer NFTs");
+        assertEq(proxiedFactory.symbol(), "PANOPTIC-NFT");
+
+        // Proxy cannot be re-initialized
+        vm.expectRevert(Errors.AlreadyInitialized.selector);
+        proxiedFactory.initialize(new bytes32[](0), new uint256[][](0), new Pointer[][](0));
+
+        // Deploy pool through proxied factory, deposit, and mint a position through proxied SFPM
+        vm.prank(alice);
+        PanopticPoolV2 pp = proxiedFactory.deployNewPool(
+            poolKey,
+            IRiskEngine(address(riskEngine)),
+            0
+        );
+        assertEq(address(pp.SFPM()), address(proxiedSfpm));
+        assertEq(proxiedFactory.ownerOf(uint256(uint160(address(pp)))), alice);
+        assertEq(
+            address(proxiedFactory.getPanopticPool(poolKey, IRiskEngine(address(riskEngine)))),
+            address(pp)
+        );
+
+        _fundAndDeposit(alice, pp.collateralToken0(), pp.collateralToken1(), 100 ether);
+        TokenId[] memory posList = new TokenId[](1);
+        posList[0] = TokenId.wrap(0).addPoolId(pp.poolId()).addLeg(0, 1, 0, 0, 0, 0, 0, 2);
+        int24[3][] memory tickLimits = new int24[3][](1);
+        tickLimits[0] = [TickMath.MIN_TICK, TickMath.MAX_TICK, int24(10_000)];
+        {
+            uint128[] memory posSizes = new uint128[](1);
+            posSizes[0] = 1 ether;
+            vm.prank(alice);
+            pp.dispatch(posList, posList, posSizes, tickLimits, false, 0);
+        }
+        uint256 sfpmBalBefore = proxiedSfpm.balanceOf(address(pp), TokenId.unwrap(posList[0]));
+        assertGt(sfpmBalBefore, 0);
+
+        // Upgrade both SFPMV4 and PanopticFactoryV4 atomically via TimelockController
+        _upgradeTwoProxies(
+            timelock,
+            address(sfpmProxy),
+            address(new SFPMV4Upgraded(IPoolManager(address(manager)), 10 ** 13, 10 ** 13, 0)),
+            address(facProxy),
+            address(
+                new PanopticFactoryV4Upgraded(
+                    proxiedSfpm,
+                    IPoolManager(address(manager)),
+                    address(pBeacon),
+                    address(ctBeacon)
+                )
+            ),
+            bytes32("v4-up")
+        );
+
+        // Verify upgraded logic is live AND all proxy storage is preserved
+        assertEq(SFPMV4Upgraded(address(proxiedSfpm)).version(), 2);
+        assertEq(PanopticFactoryV4Upgraded(address(proxiedFactory)).version(), 2);
+        assertEq(proxiedFactory.name(), "Panoptic V2 Factory Deployer NFTs");
+        assertEq(proxiedFactory.ownerOf(uint256(uint160(address(pp)))), alice);
+        assertEq(
+            address(proxiedFactory.getPanopticPool(poolKey, IRiskEngine(address(riskEngine)))),
+            address(pp)
+        );
+        assertEq(proxiedSfpm.balanceOf(address(pp), TokenId.unwrap(posList[0])), sfpmBalBefore);
+
+        // Pre-upgrade position burns & collateral withdraws cleanly through upgraded SFPM
+        vm.startPrank(alice);
+        pp.dispatch(posList, new TokenId[](0), new uint128[](1), tickLimits, false, 0);
+        assertEq(proxiedSfpm.balanceOf(address(pp), TokenId.unwrap(posList[0])), 0);
+        pp.collateralToken0().withdraw(10 ether, alice, alice);
+        vm.stopPrank();
+    }
+
+    function test_ProxiedSFPMAndFactory_V3_InitAndLiveUpgrade() public {
+        TimelockController timelock;
+        {
+            address[] memory proposers = new address[](1);
+            proposers[0] = beaconOwner;
+            address[] memory executors = new address[](1);
+            executors[0] = address(0);
+            timelock = new TimelockController(7 days, proposers, executors, address(0));
+        }
+
+        MockV3PoolForCEI v3Pool = new MockV3PoolForCEI(address(token0), address(token1), 500, 10);
+        MockV3FactoryForCEI v3Factory = new MockV3FactoryForCEI();
+        v3Factory.setPool(address(v3Pool));
+
+        SemiFungiblePositionManagerV3 sfpmImplV1 = new SemiFungiblePositionManagerV3(
+            IUniswapV3Factory(address(v3Factory)),
+            10 ** 13,
+            0
+        );
+        TransparentUpgradeableProxy sfpmProxy = new TransparentUpgradeableProxy(
+            address(sfpmImplV1),
+            address(timelock),
+            ""
+        );
+        SemiFungiblePositionManagerV3 proxiedSfpm = SemiFungiblePositionManagerV3(
+            address(sfpmProxy)
+        );
+
+        UpgradeableBeacon pBeacon = new UpgradeableBeacon(
+            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(proxiedSfpm)))),
+            address(timelock)
+        );
+        UpgradeableBeacon ctBeacon = new UpgradeableBeacon(
+            address(new CollateralTrackerV2()),
+            address(timelock)
+        );
+
+        PanopticFactoryV3 facImplV1 = new PanopticFactoryV3(
+            proxiedSfpm,
+            IUniswapV3Factory(address(v3Factory)),
+            address(pBeacon),
+            address(ctBeacon),
+            new bytes32[](0),
+            new uint256[][](0),
+            new Pointer[][](0)
+        );
+        vm.expectRevert(Errors.AlreadyInitialized.selector);
+        facImplV1.initialize(new bytes32[](0), new uint256[][](0), new Pointer[][](0));
+
+        TransparentUpgradeableProxy facProxy = new TransparentUpgradeableProxy(
+            address(facImplV1),
+            address(timelock),
+            abi.encodeCall(
+                FactoryNFT.initialize,
+                (new bytes32[](0), new uint256[][](0), new Pointer[][](0))
+            )
+        );
+        PanopticFactoryV3 proxiedFactory = PanopticFactoryV3(address(facProxy));
+
+        assertEq(proxiedFactory.name(), "Panoptic V2 Factory Deployer NFTs");
+        assertEq(proxiedFactory.symbol(), "PANOPTIC-NFT");
+        vm.expectRevert(Errors.AlreadyInitialized.selector);
+        proxiedFactory.initialize(new bytes32[](0), new uint256[][](0), new Pointer[][](0));
+
+        vm.prank(alice);
+        PanopticPoolV2 pp = proxiedFactory.deployNewPool(
+            address(token0),
+            address(token1),
+            500,
+            IRiskEngine(address(riskEngine)),
+            0
+        );
+        assertEq(address(pp.SFPM()), address(proxiedSfpm));
+        assertEq(proxiedFactory.ownerOf(uint256(uint160(address(pp)))), alice);
+
+        // Upgrade both SFPMV3 and PanopticFactoryV3 via TimelockController
+        _upgradeTwoProxies(
+            timelock,
+            address(sfpmProxy),
+            address(new SFPMV3Upgraded(IUniswapV3Factory(address(v3Factory)), 10 ** 13, 0)),
+            address(facProxy),
+            address(
+                new PanopticFactoryV3Upgraded(
+                    proxiedSfpm,
+                    IUniswapV3Factory(address(v3Factory)),
+                    address(pBeacon),
+                    address(ctBeacon)
+                )
+            ),
+            bytes32("v3-up")
+        );
+
+        assertEq(SFPMV3Upgraded(address(proxiedSfpm)).version(), 2);
+        assertEq(PanopticFactoryV3Upgraded(address(proxiedFactory)).version(), 2);
+        assertEq(proxiedFactory.ownerOf(uint256(uint160(address(pp)))), alice);
+        assertEq(
+            address(
+                proxiedFactory.getPanopticPool(
+                    IUniswapV3Pool(address(v3Pool)),
+                    IRiskEngine(address(riskEngine))
+                )
+            ),
+            address(pp)
+        );
     }
 
     function _mintMultiPositions(
