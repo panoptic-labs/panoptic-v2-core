@@ -85,8 +85,8 @@ Generated outputs:
 ## Pool & CollateralTracker beacon proxies
 
 `PanopticFactoryV3` and `PanopticFactoryV4` deploy every `PanopticPool` (via `CREATE3`) and `CollateralTracker`
-(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to `contracts/proxies/PanopticBeacon.sol`
-(an OpenZeppelin v5 `UpgradeableBeacon` wrapper):
+(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to a standard OpenZeppelin v5
+`UpgradeableBeacon`:
 
 | Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_TIMELOCK`)            |
 | :----------------------------------------- | :------------------------------------------- | :-------------------------------------------- | :------------------------------------------- |
@@ -98,12 +98,8 @@ Generated outputs:
 
 **Deploy `build-config-timelock.json` first** so `BeaconTimelock` (`0x00000000000070C2f16d658cad7EB7Ce1CD69A6C`,
 7-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the beacons and factories. All three
-`PanopticBeacon`s take `BEACON_TIMELOCK` directly as `initialOwner` (no manual 1-step `transferOwnership` handoff),
-and inherit `Ownable2Step` for any future ownership migration. Upgrades must go through
-`PanopticBeacon.upgradeToWithCodehash(newImpl, expectedCodehash)` (raw `upgradeTo` reverts), and `PanopticTimelock`
-rejects scheduling `upgradeToWithCodehash` unless `newImpl` is already deployed on-chain with matching `codehash`
-(guaranteeing full 7-day bytecode visibility). Coordinated pool + collateral tracker upgrades execute atomically via
-`PanopticTimelock.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
+`UpgradeableBeacon`s take `BEACON_TIMELOCK` directly as `initialOwner`. Coordinated pool + collateral tracker upgrades
+execute atomically via `TimelockController.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
 
 ### Deploying beacons + new factories on already-deployed chains (Mainnet & Robinhood Chain)
 
@@ -156,9 +152,8 @@ python3 script/verify_etherscan.py build-config-v4.json --chain-id 8453 \
 
 ### Deploying TimelockControllers (7-day Beacons & 3-day RiskEngine)
 
-`build-config-timelock.json` deploys two self-administered `PanopticTimelock` (`TimelockController`) instances at
-deterministic CREATE3 addresses across all chains (proposer/canceller/executor restricted to the respective Safe, with
-a 14-day execution `GRACE_PERIOD` after readiness):
+`build-config-timelock.json` deploys two self-administered OpenZeppelin `TimelockController` instances at
+deterministic CREATE3 addresses across all chains (proposer/canceller/executor restricted to the respective Safe):
 
 | Contract             | Deterministic Address (CREATE3)              | Delay              | Proposer / Canceller                | Governs                                                                   |
 | :------------------- | :------------------------------------------- | :----------------- | :---------------------------------- | :------------------------------------------------------------------------ |
@@ -185,18 +180,10 @@ ETHERSCAN_API_KEY=... python3 script/verify_etherscan_v2.py --beacon-proxy <POOL
   --chain-id 1 --rpc-url $RPC_URL
 ```
 
-### Upgrading `PanopticBeacon`s via `gen_upgrade_safetx.py`
+### Upgrading `UpgradeableBeacon`s via `gen_upgrade_safetx.py`
 
-In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. Because
-`PanopticTimelock` blocks blind upgrades, **deployment (`deploy.json`) must always execute before scheduling (`schedule.json`)**:
-
-- **Two-pass (recommended when `upgrades[].codehash` is omitted)**:
-  1. Run `gen_upgrade_safetx.py generate ...` into a fresh output directory — writes `deploy.json` and exits until the new implementation is deployed on-chain.
-  2. Execute `deploy.json` from the deploying Safe.
-  3. Re-run the exact same `gen_upgrade_safetx.py generate ... --rpc-url $RPC_URL` command — reads the live `codehash` on-chain and writes `schedule.json` and `execute.json`.
-- **Single-pass (when a verified `upgrades[].codehash` is supplied in the config)**:
-  1. Run `gen_upgrade_safetx.py generate ...` once to emit `deploy.json`, `schedule.json`, and `execute.json`.
-  2. Execute `deploy.json` first, then `schedule.json`, then `execute.json` after the 7-day delay.
+In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. For ordinary
+upgrades, deploy and verify the new implementation before scheduling so the bytecode is public during the 7-day delay:
 
 ```bash
 python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json \

@@ -7,8 +7,8 @@
   "dataContracts": [],
   "logicContracts": {
     "BeaconTimelock": {
-      "path": "./contracts/proxies/PanopticTimelock.sol",
-      "artifactName": "PanopticTimelock",
+      "path": "./lib/openzeppelin-contracts/contracts/governance/TimelockController.sol",
+      "artifactName": "TimelockController",
       "deployment": {
         "address": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C",
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a13bcf8e22abd83501fee1d595",
@@ -21,8 +21,8 @@
       ]
     },
     "RiskEngineTimelock": {
-      "path": "./contracts/proxies/PanopticTimelock.sol",
-      "artifactName": "PanopticTimelock",
+      "path": "./lib/openzeppelin-contracts/contracts/governance/TimelockController.sol",
+      "artifactName": "TimelockController",
       "deployment": {
         "address": "0x00000000000071ad5F5145e68460BD4b82c9C476",
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a126c8b8a4f63b610060ac7d41",

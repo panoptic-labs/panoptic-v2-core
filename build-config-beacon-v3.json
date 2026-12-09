@@ -52,8 +52,8 @@
   },
   "logicContracts": {
     "CollateralTrackerBeacon": {
-      "path": "./contracts/proxies/PanopticBeacon.sol",
-      "artifactName": "PanopticBeacon",
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
       "deployment": {
         "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
@@ -66,8 +66,8 @@
       ]
     },
     "PanopticPoolV3Beacon": {
-      "path": "./contracts/proxies/PanopticBeacon.sol",
-      "artifactName": "PanopticBeacon",
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
       "deployment": {
         "address": "0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB",
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a14fdf0dc7e16b230140ba8461",

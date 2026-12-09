@@ -1,4 +1,4 @@
-"""Generate Safe Transaction Builder JSON for upgrading RiskEngine proxies or PanopticBeacons.
+"""Generate Safe Transaction Builder JSON for upgrading RiskEngine proxies or UpgradeableBeacons.
 
 Reads a build config with an `upgrades` list and the deployment-info produced by
 `build_release.py` for that config, then writes Safe batches that:
@@ -8,7 +8,7 @@ Reads a build config with an `upgrades` list and the deployment-info produced by
      (`upgrades[].pools`), so the interval since each tracker's last interaction is priced by the
      implementation/engine that was live during it rather than by the new one, and
   3. for RiskEngine proxies (`upgrades[].proxy`): call `ProxyAdmin.upgradeAndCall(proxy, newImplementation, "")`;
-     for PanopticBeacons (`upgrades[].beacon`): call `PanopticBeacon.upgradeToWithCodehash(newImplementation, codehash)`.
+     for UpgradeableBeacons (`upgrades[].beacon`): call `UpgradeableBeacon.upgradeTo(newImplementation)`.
 
 Without `--timelock` two files are written, one Safe transaction each, because two different Safes
 have to send them:
@@ -18,9 +18,9 @@ have to send them:
   - upgrade.json   steps 2 and 3, atomic, sent by the Safe that owns the ProxyAdmin / Beacon
 
 With `--timelock ADDR --delay SECONDS` the ProxyAdmin / Beacon owner is assumed to be an
-OpenZeppelin `TimelockController` (`PanopticTimelock`). Three files are written:
+OpenZeppelin `TimelockController`. Three files are written:
 
-  - deploy.json    Safe deploys the implementation (MUST run before schedule.json for PanopticBeacon)
+  - deploy.json    Safe deploys the implementation (can run before schedule.json or before execute.json)
   - schedule.json  Safe calls TimelockController.scheduleBatch(...) with the accrue + upgrade calls
   - execute.json   Safe calls TimelockController.executeBatch(...) after the delay
 
@@ -32,10 +32,6 @@ block, so scheduling it ahead of time is harmless.
 checked to be bound to the proxy or beacon it is listed under. It is a list of pools, or a map from
 chain id to that chain's pools (`{"1": [...], "4663": [...]}`) when the same implementation goes to
 several chains; `--chain-id` selects the entry.
-
-For `PanopticBeacon` upgrades, `PanopticTimelock` requires the new implementation to already be
-deployed on-chain with matching `codehash` at `scheduleBatch` time (no blind upgrades). `codehash`
-is read on-chain via `--rpc-url` (or taken from `upgrades[].codehash` and cross-checked on-chain).
 
 Usage:
   python3 gen_upgrade_safetx.py generate build-config-RiskEngine-upgrade.json deployment-info-RiskEngine-upgrade.json safe-txns-upgrade
@@ -89,9 +85,8 @@ UPGRADE_METHOD = {
 BEACON_UPGRADE_METHOD = {
     "inputs": [
         {"internalType": "address", "name": "newImplementation", "type": "address"},
-        {"internalType": "bytes32", "name": "expectedCodehash", "type": "bytes32"},
     ],
-    "name": "upgradeToWithCodehash",
+    "name": "upgradeTo",
     "payable": False,
 }
 
@@ -141,8 +136,8 @@ def upgrade_calldata(proxy, implementation):
     return _cast("calldata", "upgradeAndCall(address,address,bytes)", proxy, implementation, "0x")
 
 
-def beacon_upgrade_calldata(implementation, expected_codehash):
-    return _cast("calldata", "upgradeToWithCodehash(address,bytes32)", implementation, expected_codehash)
+def beacon_upgrade_calldata(implementation):
+    return _cast("calldata", "upgradeTo(address)", implementation)
 
 
 def _tx(to, method, values):
@@ -202,23 +197,12 @@ def _resolve_upgrades(config, deployment_info, rpc_url=None, chain_id=1):
                     f"\033[93mWARNING: beacon upgrade '{name}' lists pools without trustedRiskEngines; "
                     "pools with untrusted custom IRiskEngines could brick executeBatch via accrueInterest()\033[0m"
                 )
-            codehash = up.get("codehash")
-            if rpc_url:
-                new_code = _cast("code", impl_addr, "--rpc-url", rpc_url)
-                if new_code not in ("0x", ""):
-                    live_codehash = _cast("codehash", impl_addr, "--rpc-url", rpc_url)
-                    if codehash and codehash.lower() != live_codehash.lower():
-                        sys.exit(
-                            f"ERROR: {name} codehash mismatch: config has {codehash}, on-chain has {live_codehash}"
-                        )
-                    codehash = live_codehash
             resolved.append(
                 {
                     "kind": "beacon",
                     "name": name,
                     "beacon": target_addr,
                     "implementation": impl_addr,
-                    "codehash": codehash,
                     "contract": by_name.get(name),
                     "pools": [_resolve_beacon_pool(p, target_addr, rpc_url, trusted_engines) for p in pools],
                 }
@@ -291,14 +275,11 @@ def _onchain_checks(upgrades, rpc_url, expected_timelock=None):
         if up["kind"] == "beacon":
             live_impl = _checksum("0x" + _cast("call", up["beacon"], "implementation()(address)", "--rpc-url", rpc_url)[-40:])
             owner = _checksum("0x" + _cast("call", up["beacon"], "owner()(address)", "--rpc-url", rpc_url)[-40:])
-            expected_sfpm = _checksum("0x" + _cast("call", up["beacon"], "EXPECTED_SFPM()(address)", "--rpc-url", rpc_url)[-40:])
-            codehash_str = _cast("codehash", up["implementation"], "--rpc-url", rpc_url) if has_code else "(no code yet)"
 
             print(f"\n\033[96m{up['name']}\033[0m  beacon {up['beacon']}")
             print(f"  Beacon owner         : {owner}")
-            print(f"  Beacon EXPECTED_SFPM : {expected_sfpm}")
             print(f"  current impl         : {live_impl}")
-            print(f"  new impl             : {up['implementation']}  {codehash_str}")
+            print(f"  new impl             : {up['implementation']}  {'(code present)' if has_code else '(no code yet)'}")
             for p in up["pools"]:
                 print(f"  pool {p['pool']}: accrue trackers {p['trackers'][0]}, {p['trackers'][1]}")
             if not up["pools"]:
@@ -345,17 +326,11 @@ def _onchain_checks(upgrades, rpc_url, expected_timelock=None):
 
 def _upgrade_target_and_tx(up):
     if up["kind"] == "beacon":
-        if not up["codehash"]:
-            sys.exit(
-                f"ERROR: beacon upgrade '{up['name']}' requires expected codehash "
-                "(deploy the implementation first and pass --rpc-url, or set upgrades[].codehash)"
-            )
         return (
             up["beacon"],
-            _tx(up["beacon"], BEACON_UPGRADE_METHOD,
-                {"newImplementation": up["implementation"], "expectedCodehash": up["codehash"]}),
-            beacon_upgrade_calldata(up["implementation"], up["codehash"]),
-            f"{up['name']}: PanopticBeacon {up['beacon']}.upgradeToWithCodehash({up['implementation']}, {up['codehash']})",
+            _tx(up["beacon"], BEACON_UPGRADE_METHOD, {"newImplementation": up["implementation"]}),
+            beacon_upgrade_calldata(up["implementation"]),
+            f"{up['name']}: UpgradeableBeacon {up['beacon']}.upgradeTo({up['implementation']})",
         )
     return (
         up["proxy_admin"],
@@ -378,19 +353,6 @@ def cmd_generate(args):
     if args.rpc_url and not _onchain_checks(upgrades, args.rpc_url, expected_timelock=timelock):
         sys.exit("\nERROR: on-chain ownership/ProxyAdmin check failed, refusing to generate")
 
-    # Guard against deploy-only pass leaving stale schedule/execute/upgrade files in output_dir
-    missing_codehash = any(up["kind"] == "beacon" and not up["codehash"] for up in upgrades)
-    if missing_codehash:
-        stale = [
-            fn for fn in ("schedule.json", "execute.json", "upgrade.json")
-            if os.path.exists(os.path.join(args.output_dir, fn))
-        ]
-        if stale:
-            sys.exit(
-                f"ERROR: {args.output_dir} already contains stale upgrade file(s) ({', '.join(stale)}) "
-                "while beacon codehash is not yet on-chain. Use a fresh output directory or remove stale files first."
-            )
-
     deploy_txs, deploy_notes = [], []
     seen = set()
     for up in upgrades:
@@ -401,15 +363,10 @@ def cmd_generate(args):
         deploy_notes.append(f"deploy {up['name']} -> {up['implementation']}")
 
     has_beacon = any(up["kind"] == "beacon" for up in upgrades)
-    label = "PanopticBeacon" if has_beacon and all(up["kind"] == "beacon" for up in upgrades) else "Upgrade"
+    label = "UpgradeableBeacon" if has_beacon and all(up["kind"] == "beacon" for up in upgrades) else "Upgrade"
 
-    # Always write deploy.json first so beacon operators can deploy before scheduling if codehash isn't live yet.
     deployers = sorted({_checksum(up["contract"]["salt"][:42]) for up in upgrades})
-    deploy_order_note = (
-        "MUST run BEFORE schedule.json (PanopticTimelock rejects blind beacon upgrades)"
-        if (args.timelock and has_beacon)
-        else ("run any time before execute.json" if args.timelock else "run before upgrade.json")
-    )
+    deploy_order_note = "run any time before execute.json" if args.timelock else "run before upgrade.json"
     _write(
         f"{args.output_dir}/deploy.json",
         args.chain_id,

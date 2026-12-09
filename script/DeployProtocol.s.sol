@@ -19,8 +19,8 @@ import {IUniswapV3Factory} from "univ3-core/interfaces/IUniswapV3Factory.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
-import {PanopticBeacon} from "@contracts/proxies/PanopticBeacon.sol";
-import {PanopticTimelock} from "@contracts/proxies/PanopticTimelock.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -138,15 +138,15 @@ contract DeployProtocol is Script {
         address[] memory executors = new address[](1);
         executors[0] = beaconProposer;
         address beaconTimelock = address(
-            new PanopticTimelock(7 days, proposers, executors, address(0))
+            new TimelockController(7 days, proposers, executors, address(0))
         );
 
         address collateralBeacon = address(
-            new PanopticBeacon(address(new CollateralTrackerV2()), beaconTimelock)
+            new UpgradeableBeacon(address(new CollateralTrackerV2()), beaconTimelock)
         );
 
         address poolV4Beacon = address(
-            new PanopticBeacon(
+            new UpgradeableBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
                 beaconTimelock
             )
@@ -167,7 +167,7 @@ contract DeployProtocol is Script {
             10000
         );
         address poolV3Beacon = address(
-            new PanopticBeacon(
+            new UpgradeableBeacon(
                 address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
                 beaconTimelock
             )

@@ -14,7 +14,6 @@ import {FactoryNFT} from "@base/FactoryNFT.sol";
 // External libraries
 import {CREATE3} from "solady/utils/CREATE3.sol";
 // Proxies
-import {IBeacon} from "@openzeppelin/contracts/proxy/beacon/IBeacon.sol";
 import {BeaconProxyWithImmutableArgs} from "@contracts/proxies/BeaconProxyWithImmutableArgs.sol";
 // Libraries
 import {Errors} from "@libraries/Errors.sol";
@@ -89,32 +88,8 @@ contract PanopticFactoryV3 is FactoryNFT, Multicall {
         uint256[][] memory indices,
         Pointer[][] memory pointers
     ) FactoryNFT(properties, indices, pointers) {
-        if (
-            _poolBeacon == address(0) ||
-            _collateralBeacon == address(0) ||
-            address(_univ3Factory) == address(0) ||
-            _poolBeacon.code.length == 0 ||
-            _collateralBeacon.code.length == 0 ||
-            address(_univ3Factory).code.length == 0
-        ) {
+        if (_poolBeacon == address(0) || _collateralBeacon == address(0)) {
             revert Errors.ZeroAddress();
-        }
-        address poolImpl = IBeacon(_poolBeacon).implementation();
-        address ctImpl = IBeacon(_collateralBeacon).implementation();
-        if (poolImpl.code.length == 0 || ctImpl.code.length == 0) {
-            revert Errors.ZeroAddress();
-        }
-        (bool okSfpm, bytes memory sfpmData) = poolImpl.staticcall(
-            abi.encodeWithSignature("SFPM()")
-        );
-        if (!okSfpm || sfpmData.length != 32 || abi.decode(sfpmData, (address)) != address(_SFPM)) {
-            revert Errors.NotPanopticPool();
-        }
-        (bool okCt, bytes memory ctData) = ctImpl.staticcall(
-            abi.encodeWithSignature("borrowIndex()")
-        );
-        if (_poolBeacon == _collateralBeacon || !okCt || ctData.length != 32) {
-            revert Errors.NotPanopticPool();
         }
         SFPM = _SFPM;
         UNIV3_FACTORY = _univ3Factory;
