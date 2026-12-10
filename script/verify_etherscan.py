@@ -15,6 +15,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -94,7 +95,9 @@ def main():
     parser.add_argument("config", type=Path, help="build-config JSON file")
     parser.add_argument("--chain-id", default="1", help="chain ID (default: 1)")
     parser.add_argument("--etherscan-api-key", default=None, help="Etherscan API key")
+    parser.add_argument("--verifier", default=None, help="verifier backend (e.g. blockscout, sourcify)")
     parser.add_argument("--verifier-url", default=None, help="custom verifier URL (e.g. for Blockscout)")
+    parser.add_argument("--delay", type=float, default=0.0, help="seconds to sleep between contracts (helps avoid Blockscout rate limits)")
     parser.add_argument("--dry-run", action="store_true", help="print commands without running them")
     parser.add_argument("--contracts", nargs="*", default=None,
                         help="only verify these contract names (default: all)")
@@ -191,6 +194,9 @@ def main():
         if args.etherscan_api_key:
             command.extend(["--etherscan-api-key", args.etherscan_api_key])
 
+        if args.verifier:
+            command.extend(["--verifier", args.verifier])
+
         if args.verifier_url:
             command.extend(["--verifier-url", args.verifier_url])
 
@@ -206,7 +212,18 @@ def main():
             continue
 
         print(f"\033[96m{contract_name}\033[0m @ {address} ... ", end="", flush=True)
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = None
+        for attempt in range(5):
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode == 0:
+                break
+            combined = (result.stdout + "\n" + result.stderr).lower()
+            if "too many requests" in combined or "rate limit" in combined:
+                wait = 4 * (attempt + 1)
+                print(f"rate-limited, retrying in {wait}s ... ", end="", flush=True)
+                time.sleep(wait)
+                continue
+            break
 
         if result.returncode == 0:
             print(f"\033[92mOK\033[0m")
@@ -215,6 +232,9 @@ def main():
             print(f"\033[91mFAILED\033[0m")
             print(f"  {result.stderr.strip()}")
             failures += 1
+
+        if args.delay > 0:
+            time.sleep(args.delay)
 
     if not args.dry_run:
         print(f"\n{successes + failures} contracts, {successes} verified, {failures} failed")
