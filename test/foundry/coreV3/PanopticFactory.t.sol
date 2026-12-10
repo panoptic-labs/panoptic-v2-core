@@ -33,6 +33,7 @@ import {TransferHelper} from "v3-periphery/libraries/TransferHelper.sol";
 import {Base64} from "solady/utils/Base64.sol";
 import {JSONParserLib} from "solady/utils/JSONParserLib.sol";
 import {ClonesWithImmutableArgs} from "clones-with-immutable-args/ClonesWithImmutableArgs.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 
 contract PanopticFactoryHarness is PanopticFactoryV3 {
     constructor(
@@ -56,7 +57,7 @@ contract PanopticFactoryHarness is PanopticFactoryV3 {
     {}
 
     function getPoolReference() external view returns (address) {
-        return POOL_REFERENCE;
+        return POOL_BEACON;
     }
 
     function create3Address(bytes32 salt) external view returns (address) {
@@ -254,8 +255,13 @@ contract PanopticFactoryTest is Test {
         panopticFactory = new PanopticFactoryHarness(
             sfpm,
             V3FACTORY,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-            address(new CollateralTrackerV2()),
+            address(
+                new UpgradeableBeacon(
+                    address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
+                    address(this)
+                )
+            ),
+            address(new UpgradeableBeacon(address(new CollateralTrackerV2()), address(this))),
             props,
             indices,
             pointers

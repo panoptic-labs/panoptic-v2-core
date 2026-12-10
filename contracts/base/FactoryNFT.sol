@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 // Interfaces
 import {PanopticMath} from "@libraries/PanopticMath.sol";
+import {Errors} from "@libraries/Errors.sol";
 import {PanopticPoolV2} from "@contracts/PanopticPool.sol";
 // Inherited implementations
 import {ERC721} from "solmate/src/tokens/ERC721.sol";
@@ -32,6 +33,20 @@ contract FactoryNFT is MetadataStore, ERC721 {
         MetadataStore(properties, indices, pointers)
         ERC721("Panoptic V2 Factory Deployer NFTs", "PANOPTIC-NFT")
     {}
+
+    /// @notice Initializes ERC721 name/symbol and metadata pointers when deployed behind a proxy.
+    /// @dev Reverts if already initialized (including on the implementation contract, where the
+    ///      `ERC721` constructor already sets `name`).
+    function initialize(
+        bytes32[] memory properties,
+        uint256[][] memory indices,
+        Pointer[][] memory pointers
+    ) external {
+        if (bytes(name).length != 0) revert Errors.AlreadyInitialized();
+        name = "Panoptic V2 Factory Deployer NFTs";
+        symbol = "PANOPTIC-NFT";
+        _storeMetadata(properties, indices, pointers);
+    }
 
     /// @notice Returns the metadata URI for a given `tokenId`.
     /// @dev The metadata is dynamically generated from the characteristics of the `PanopticPool` encoded in `tokenId`.

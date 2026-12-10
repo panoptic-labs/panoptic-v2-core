@@ -12,6 +12,8 @@ parser.add_argument("output", nargs="?", default=None, type=Path,
                     help="output deployment-info JSON path (default: derived from config name)")
 parser.add_argument("--dry-run", action="store_true",
                     help="print build summary without running external tools or writing files")
+parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="override config.env entry (repeatable, e.g. --env UNIV4_POOL_MANAGER=0x...)")
 args = parser.parse_args()
 
 CONFIG_PATH = args.config
@@ -99,6 +101,12 @@ print("\033[95mBuilding contracts...\033[0m" if not dry_run else "\033[95m--- DR
 with open(CONFIG_PATH, "r") as file:
     config = json.load(file)
 
+for item in args.env:
+    if "=" not in item:
+        raise ValueError(f"--env expects KEY=VALUE, got {item!r}")
+    k, v = item.split("=", 1)
+    config.setdefault("env", {})[k] = v
+
 # propagate metadata to environment
 if metadata is not None and config.get("dataContracts"):
     config["env"]["MD_PROPERTIES"] = list(
@@ -123,10 +131,24 @@ if metadata is not None and config.get("dataContracts"):
             metadata["pointers"],
         )
     )
+    if not dry_run:
+        config["env"]["MD_FACTORY_INIT_DATA"] = subprocess.run(
+            [
+                "cast",
+                "calldata",
+                "initialize(bytes32[],uint256[][],uint256[][])",
+                _format_abi_arg("bytes32[]", config["env"]["MD_PROPERTIES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_INDICES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_POINTERS"]),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
 
 deploymentInfo = {"dataContracts": [], "logicContracts": []}
 
-if metadata is not None and config.get("dataContracts"):
+if metadata is not None and config.get("dataContracts") and not config.get("skipDataContractDeploy"):
     for deployment, code in zip(config["dataContracts"], metadata["bytecodes"]):
         deploymentInfo["dataContracts"].append(
             {
@@ -176,16 +198,18 @@ for contract_name, options in config["logicContracts"].items():
 
     if "links" in options:
         for lib in options["links"]:
-            lib_options = config["logicContracts"][lib]
-            lib_artifact_name = lib_options.get("artifactName", lib)
+            if lib in config["logicContracts"]:
+                lib_options = config["logicContracts"][lib]
+                lib_path = lib_options["path"]
+                lib_artifact_name = lib_options.get("artifactName", lib)
+                lib_address = lib_options["deployment"]["address"]
+            else:
+                lib_options = config["externalLinks"][lib]
+                lib_path = lib_options["path"]
+                lib_artifact_name = lib_options.get("artifactName", lib)
+                lib_address = lib_options["address"]
             command.append("--libraries")
-            command.append(
-                lib_options["path"]
-                + ":"
-                + lib_artifact_name
-                + ":"
-                + lib_options["deployment"]["address"]
-            )
+            command.append(f"{lib_path}:{lib_artifact_name}:{lib_address}")
 
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
@@ -204,14 +228,18 @@ for contract_name, options in config["logicContracts"].items():
         )
 
     if "constructorArgs" in options:
-        for i, arg in enumerate(options["constructorArgs"][0]):
-            if type(arg) is str:
-                if arg[0] == "@":
-                    options["constructorArgs"][0][i] = config["logicContracts"][
-                        arg[1:]
-                    ]["deployment"]["address"]
-                elif arg[0] == "$":
-                    options["constructorArgs"][0][i] = config["env"][arg[1:]]
+        def _resolve(val):
+            if isinstance(val, str):
+                if val.startswith("@"):
+                    return config["logicContracts"][val[1:]]["deployment"]["address"]
+                if val.startswith("$"):
+                    return config["env"][val[1:]]
+                return val
+            if isinstance(val, list):
+                return [_resolve(item) for item in val]
+            return val
+
+        options["constructorArgs"][0] = _resolve(options["constructorArgs"][0])
         deploymentInfo["logicContracts"][len(deploymentInfo["logicContracts"]) - 1][
             "initcode"
         ] += _abi_encode(options["constructorArgs"][1], options["constructorArgs"][0])

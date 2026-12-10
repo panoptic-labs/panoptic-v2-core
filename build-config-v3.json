@@ -3,7 +3,8 @@
     "UNIV3_FACTORY": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
     "GUARDIAN_ADMIN": "0xC3D385022d082Acd6b8744A85ad1766a01f522F7",
     "TREASURER": "0xD8c5EbfeEA9B35695e54FFe0AaF9cFC521C9190d",
-    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221"
+    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
+    "BEACON_TIMELOCK": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C"
   },
   "dataContracts": [
     {
@@ -45,7 +46,7 @@
   "sharedCreationCode": {
     "BuilderWallet": {
       "contracts": ["BuilderFactory"],
-      "initCodeHash": "0x6a0d5c6577773db023c0a2ffa778aa7bd42daedbce4a5b9ad7ddd38b422e7412"
+      "initCodeHash": "0xe5cb026ad7e341bd8a71e8ee63be6d9da2028d6eb2751f83da4335514594736a"
     }
   },
   "logicContracts": {
@@ -108,12 +109,12 @@
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fdacbdc9c0b26403e17431f4",
         "nonce": 13
       },
-      "optimizeRuns": 500,
+      "optimizeRuns": 50,
       "constructorArgs": [
         [
           "@PanopticGuardian",
           "@BuilderFactory",
-          "0x6a0d5c6577773db023c0a2ffa778aa7bd42daedbce4a5b9ad7ddd38b422e7412",
+          "0xe5cb026ad7e341bd8a71e8ee63be6d9da2028d6eb2751f83da4335514594736a",
           [
             9000000, 9000000, 4533471891108855828971580, 724, 149, 513, 90000, 10750000, 2000000,
             100000, 1000000, 4, 5000000, 6666667, 9000000, 26, 2000000, 3, 250, 5000, 4000,
@@ -142,23 +143,12 @@
         ["address", "address"]
       ]
     },
-    "PanopticPoolV2": {
-      "path": "./contracts/PanopticPool.sol",
-      "deployment": {
-        "address": "0x000000000000155f9860E155A779992Cde7E7449",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1abff4881d91664004af9487b",
-        "nonce": 5
-      },
-      "optimizeRuns": 133,
-      "links": ["InteractionHelper", "PanopticMath"],
-      "constructorArgs": [["@SemiFungiblePositionManagerV3"], ["address"]]
-    },
     "SemiFungiblePositionManagerV3": {
       "path": "./contracts/SemiFungiblePositionManagerV3.sol",
       "deployment": {
-        "address": "0x00000000000005E4693aDc8Ec0f12D686f728198",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a19680410649b002037da5dcfa",
-        "nonce": 4
+        "address": "0x000000000000f893CEE070d72ec7418e6dE2c602",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1a9d14047efd1cd024157f363",
+        "nonce": 11
       },
       "optimizeRuns": 9999999,
       "constructorArgs": [
@@ -166,26 +156,93 @@
         ["address", "uint256", "uint256"]
       ]
     },
+    "SemiFungiblePositionManagerV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x0000000000000190c42e22C0f3b72bb8f988b0e6",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a117f487b133125e00ab8d6f12",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@SemiFungiblePositionManagerV3", "$BEACON_TIMELOCK", "0x"],
+        ["address", "address", "bytes"]
+      ]
+    },
+    "PanopticPoolV2": {
+      "path": "./contracts/PanopticPool.sol",
+      "deployment": {
+        "address": "0x000000000000fb2D57fc55f94a69cFfD01d13268",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1dbaed5d669542c00be880218",
+        "nonce": 15
+      },
+      "optimizeRuns": 133,
+      "links": ["InteractionHelper", "PanopticMath"],
+      "constructorArgs": [["@SemiFungiblePositionManagerV3Proxy"], ["address"]]
+    },
+    "CollateralTrackerBeacon": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
+      "deployment": {
+        "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@CollateralTrackerV2", "$BEACON_TIMELOCK"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticPoolV3Beacon": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
+      "deployment": {
+        "address": "0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a14fdf0dc7e16b230140ba8461",
+        "nonce": 5
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticPoolV2", "$BEACON_TIMELOCK"],
+        ["address", "address"]
+      ]
+    },
     "PanopticFactoryV3": {
       "path": "./contracts/PanopticFactoryV3.sol",
       "deployment": {
-        "address": "0x0000000000000aDC9A108591e718F2aee963a2a7",
-        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a186ee6a683f986701eaaa3933",
-        "nonce": 14
+        "address": "0x000000000000FbEd71Cf013770F078B1cD241431",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1bd68c041d8203d00ee60c218",
+        "nonce": 21
       },
       "optimizeRuns": 9999999,
       "links": ["PanopticMath"],
       "constructorArgs": [
         [
-          "@SemiFungiblePositionManagerV3",
+          "@SemiFungiblePositionManagerV3Proxy",
           "$UNIV3_FACTORY",
-          "@PanopticPoolV2",
-          "@CollateralTrackerV2",
-          "$MD_PROPERTIES",
-          "$MD_INDICES",
-          "$MD_POINTERS"
+          "@PanopticPoolV3Beacon",
+          "@CollateralTrackerBeacon",
+          [],
+          [],
+          []
         ],
         ["address", "address", "address", "address", "bytes32[]", "uint256[][]", "uint256[][]"]
+      ]
+    },
+    "PanopticFactoryV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x000000000000010Dd64d8fA43F47dCA1fC566C1d",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a154610bbd7d1957008fe78a3c",
+        "nonce": 11
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticFactoryV3", "$BEACON_TIMELOCK", "$MD_FACTORY_INIT_DATA"],
+        ["address", "address", "bytes"]
       ]
     }
   }

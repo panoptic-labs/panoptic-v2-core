@@ -25,6 +25,15 @@ contract MetadataStore {
         uint256[][] memory indices,
         Pointer[][] memory pointers
     ) {
+        _storeMetadata(properties, indices, pointers);
+    }
+
+    /// @dev Stores metadata pointers in storage (used by both constructor and proxy initializer).
+    function _storeMetadata(
+        bytes32[] memory properties,
+        uint256[][] memory indices,
+        Pointer[][] memory pointers
+    ) internal {
         for (uint256 i = 0; i != properties.length; i++) {
             for (uint256 j = 0; j != indices[i].length; j++) {
                 metadata[properties[i]][indices[i][j]] = pointers[i][j];

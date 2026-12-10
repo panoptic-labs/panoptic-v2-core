@@ -1,0 +1,38 @@
+{
+  "env": {
+    "BEACON_OWNER": "0x365743389F3A18eC8EC1c2d8F62575370243400f",
+    "RISK_ENGINE_OWNER": "0x8DFEAA4AEe4596b90EF581d7731E4E0b7AbA3221",
+    "ZERO_ADMIN": "0x0000000000000000000000000000000000000000"
+  },
+  "dataContracts": [],
+  "logicContracts": {
+    "BeaconTimelock": {
+      "path": "./lib/openzeppelin-contracts/contracts/governance/TimelockController.sol",
+      "artifactName": "TimelockController",
+      "deployment": {
+        "address": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a13bcf8e22abd83501fee1d595",
+        "nonce": 26
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        [259200, ["$BEACON_OWNER"], ["$BEACON_OWNER"], "$ZERO_ADMIN"],
+        ["uint256", "address[]", "address[]", "address"]
+      ]
+    },
+    "RiskEngineTimelock": {
+      "path": "./lib/openzeppelin-contracts/contracts/governance/TimelockController.sol",
+      "artifactName": "TimelockController",
+      "deployment": {
+        "address": "0x00000000000071ad5F5145e68460BD4b82c9C476",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a126c8b8a4f63b610060ac7d41",
+        "nonce": 26
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        [259200, ["$RISK_ENGINE_OWNER"], ["$RISK_ENGINE_OWNER"], "$ZERO_ADMIN"],
+        ["uint256", "address[]", "address[]", "address"]
+      ]
+    }
+  }
+}

@@ -11,6 +11,7 @@ import {IRiskEngine} from "@contracts/interfaces/IRiskEngine.sol";
 import {ISemiFungiblePositionManager} from "@contracts/interfaces/ISemiFungiblePositionManager.sol";
 import {SemiFungiblePositionManagerV4} from "@contracts/SemiFungiblePositionManagerV4.sol";
 import {PanopticFactoryV4} from "@contracts/PanopticFactoryV4.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {TokenId} from "@types/TokenId.sol";
 import {Pointer} from "@types/Pointer.sol";
 import {LeftRightUnsigned} from "@types/LeftRight.sol";
@@ -75,8 +76,13 @@ contract PanopticPoolCoverageTest is Test {
         factory = new PanopticFactoryV4(
             sfpm,
             IPoolManager(address(manager)),
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-            address(new CollateralTrackerV2()),
+            address(
+                new UpgradeableBeacon(
+                    address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
+                    address(this)
+                )
+            ),
+            address(new UpgradeableBeacon(address(new CollateralTrackerV2()), address(this))),
             new bytes32[](0),
             new uint256[][](0),
             new Pointer[][](0)

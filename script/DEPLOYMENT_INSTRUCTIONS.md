@@ -82,6 +82,118 @@ Generated outputs:
 - `safe-txns-v3/`
 - `safe-txns-v4/`
 
+## Pool & CollateralTracker beacon proxies
+
+`PanopticFactoryV3` and `PanopticFactoryV4` deploy every `PanopticPool` (via `CREATE3`) and `CollateralTracker`
+(via `CREATE2`) as a `contracts/proxies/BeaconProxyWithImmutableArgs.sol` pointing to a standard OpenZeppelin v5
+`UpgradeableBeacon`:
+
+| Contract                                   | Deterministic Address (CREATE3)              | Initial Implementation                        | Initial Owner (`BEACON_TIMELOCK`)            |
+| :----------------------------------------- | :------------------------------------------- | :-------------------------------------------- | :------------------------------------------- |
+| `CollateralTrackerBeacon` (shared V3 & V4) | `0x000000000000b0Cdd214dBF1D4cA3Aa124c26336` | `CollateralTrackerV2` (`0x0000000000001d9c…`) | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticPoolV3Beacon`                     | `0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB` | `PanopticPoolV2` V3 (`0x000000000000fb2D…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticPoolV4Beacon`                     | `0x000000000000b16788C787dA2303C8C5dE13941C` | `PanopticPoolV2` V4 (`0x000000000000FB87…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `SemiFungiblePositionManagerV3Proxy`       | `0x0000000000000190c42e22C0f3b72bb8f988b0e6` | `SFPMV3` (`0x000000000000f893…`)              | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `SemiFungiblePositionManagerV4Proxy`       | `0x00000000000001C0d43b34Ca07ebD7f936ef7939` | `SFPMV4` (`0x000000000000FACD…`)              | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticFactoryV3Proxy`                   | `0x000000000000010Dd64d8fA43F47dCA1fC566C1d` | `PanopticFactoryV3` (`0x000000000000FbEd…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+| `PanopticFactoryV4Proxy`                   | `0x000000000000012CE154Fcf812A95F5111a6A636` | `PanopticFactoryV4` (`0x000000000000fc0d…`)   | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` |
+
+**Deploy `build-config-timelock.json` first** so `BeaconTimelock` (`0x00000000000070C2f16d658cad7EB7Ce1CD69A6C`,
+3-day delay, proposer = `BEACON_OWNER` `0x3657…400f`) is live before deploying the proxies, beacons, and factories. All
+three `UpgradeableBeacon`s and all four `TransparentUpgradeableProxy` `ProxyAdmin`s (for `SFPMV3`, `SFPMV4`,
+`PanopticFactoryV3`, and `PanopticFactoryV4`) take `BEACON_TIMELOCK` directly as `initialOwner`. Coordinated upgrades
+execute atomically via `TimelockController.executeBatch` alongside pre-upgrade `accrueInterest()` calls.
+
+### Deploying beacons + new factories on already-deployed chains (Mainnet & Robinhood Chain)
+
+Use the delta configs (`build-config-beacon-v3.json` and `build-config-beacon-v4.json`), which deploy only the beacons
+and new factories while linking against the existing `PanopticMath`, `SFPM`, `dataContracts`, and implementations:
+
+```bash
+python3 build_release.py build-config-beacon-v3.json
+python3 build_release.py build-config-beacon-v4.json
+
+# Mainnet (chain id 1) — exclude CollateralTrackerBeacon from V4 batch since V3 deploys it
+python3 gen_safetx.py deployment-info-beacon-v3.json safe-txns-beacon-v3 --chain-id 1
+python3 gen_safetx.py deployment-info-beacon-v4.json safe-txns-beacon-v4 --chain-id 1 \
+  --exclude-addresses-from deployment-info-beacon-v3.json
+
+# Robinhood Chain (chain id 4663)
+python3 gen_safetx.py deployment-info-beacon-v3.json safe-txns-beacon-v3-robinhood --chain-id 4663
+python3 gen_safetx.py deployment-info-beacon-v4.json safe-txns-beacon-v4-robinhood --chain-id 4663 \
+  --exclude-addresses-from deployment-info-beacon-v3.json
+```
+
+### Deploying full protocol on new chains (per-chain Uniswap addresses)
+
+Because CREATE3 addresses depend only on `deployer + salt` (not constructor args), all Panoptic contracts land at the
+exact same addresses on every chain. Override `UNIV3_FACTORY` / `UNIV4_POOL_MANAGER` via `--env`:
+
+| Chain                              | `UNIV4_POOL_MANAGER`                         | `UNIV3_FACTORY`                              |
+| :--------------------------------- | :------------------------------------------- | :------------------------------------------- |
+| Ethereum Mainnet / Robinhood Chain | `0x000000000004444c5dc75cB358380D2e3dE08A90` | `0x1F98431c8aD98523631AE4a59f267346ea31F984` |
+| Arbitrum                           | `0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32` | `0x1F98431c8aD98523631AE4a59f267346ea31F984` |
+| Base                               | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | `0x33128a8fC17869897dcE68Ed026d694621f6FDfD` |
+| BNB Smart Chain                    | `0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF` | `0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7` |
+| Unichain                           | `0x1f98400000000000000000000000000000000004` | `0x1f98400000000000000000000000000000000003` |
+| Ink                                | `0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32` | `0x640887A9ba3A9C53Ed27D0F7e8246A4F933f3424` |
+
+Example (Base):
+
+```bash
+python3 build_release.py build-config-v3.json deployment-info-v3-base.json \
+  --env UNIV3_FACTORY=0x33128a8fC17869897dcE68Ed026d694621f6FDfD
+python3 build_release.py build-config-v4.json deployment-info-v4-base.json \
+  --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b
+
+# Pass the same --env overrides when verifying on Base (chain id 8453):
+python3 script/verify_etherscan.py build-config-v3.json --chain-id 8453 \
+  --env UNIV3_FACTORY=0x33128a8fC17869897dcE68Ed026d694621f6FDfD --etherscan-api-key $ETHERSCAN_API_KEY
+python3 script/verify_etherscan.py build-config-v4.json --chain-id 8453 \
+  --env UNIV4_POOL_MANAGER=0x498581fF718922c3f8e6A244956aF099B2652b2b --etherscan-api-key $ETHERSCAN_API_KEY
+```
+
+### Deploying TimelockControllers (3-day Beacons & 3-day RiskEngine)
+
+`build-config-timelock.json` deploys two self-administered OpenZeppelin `TimelockController` instances at
+deterministic CREATE3 addresses across all chains (proposer/canceller/executor restricted to the respective Safe):
+
+| Contract             | Deterministic Address (CREATE3)              | Delay              | Proposer / Canceller                | Governs                                                                   |
+| :------------------- | :------------------------------------------- | :----------------- | :---------------------------------- | :------------------------------------------------------------------------ |
+| `BeaconTimelock`     | `0x00000000000070C2f16d658cad7EB7Ce1CD69A6C` | 3 days (`259200`s) | `BEACON_OWNER` (`0x3657…400f`)      | `CollateralTrackerBeacon`, `PanopticPoolV3Beacon`, `PanopticPoolV4Beacon` |
+| `RiskEngineTimelock` | `0x00000000000071ad5F5145e68460BD4b82c9C476` | 3 days (`259200`s) | `RISK_ENGINE_OWNER` (`0x8DFE…3221`) | `RiskEngineProxy` `ProxyAdmin`s                                           |
+
+```bash
+python3 build_release.py build-config-timelock.json
+python3 gen_safetx.py deployment-info-timelock.json safe-txns-timelock --chain-id 1
+```
+
+After verifying `hasRole(PROPOSER_ROLE, ...)` and `getMinDelay()` on-chain:
+
+1. Deploy `build-config-beacon-v3.json` / `build-config-beacon-v4.json` (or `build-config-v3.json` / `build-config-v4.json`) — all three beacons are initialized with `owner() == BeaconTimelock` directly.
+2. From `RISK_ENGINE_OWNER` (`0x8DFE…3221`), call `transferOwnership(0x00000000000071ad5F5145e68460BD4b82c9C476)` on each `RiskEngineProxy`'s `ProxyAdmin`.
+
+### Verifying dynamically deployed `BeaconProxyWithImmutableArgs` instances
+
+Once a pool is deployed via `PanopticFactoryV3` or `PanopticFactoryV4`, verify one `BeaconProxyWithImmutableArgs`
+instance on Etherscan v2 (subsequent proxies auto-match by bytecode and ERC-1967 beacon slot):
+
+```bash
+ETHERSCAN_API_KEY=... python3 script/verify_etherscan_v2.py --beacon-proxy <POOL_OR_TRACKER_ADDR> \
+  --chain-id 1 --rpc-url $RPC_URL
+```
+
+### Upgrading `UpgradeableBeacon`s via `gen_upgrade_safetx.py`
+
+In an upgrade build config, set `"beacon": "<BEACON_ADDR>"` (instead of `"proxy"`) in `upgrades[]`. For ordinary
+upgrades, deploy and verify the new implementation before scheduling so the bytecode is public during the 3-day delay:
+
+```bash
+python3 gen_upgrade_safetx.py generate build-config-beacon-upgrade.json \
+  deployment-info-beacon-upgrade.json safe-txns-beacon-upgrade \
+  --timelock 0x00000000000070C2f16d658cad7EB7Ce1CD69A6C --delay 259200 --rpc-url $RPC_URL
+```
+
 ## RiskEngine proxy
 
 Every RiskEngine is deployed behind `contracts/RiskEngineProxy.sol`, an OpenZeppelin v5
@@ -286,12 +398,12 @@ python3 gen_upgrade_safetx.py generate build-config-RiskEngineXStocks-upgrade.js
   --rpc-url $ROBINHOOD_RPC_URL
 ```
 
-A `TimelockController` owns the `ProxyAdmin` (later setup):
+A `TimelockController` owns the `ProxyAdmin` (e.g., `RiskEngineTimelock` with 3-day `259200`s delay; verify with `cast call $TIMELOCK "getMinDelay()(uint256)" --rpc-url $RPC_URL`):
 
 ```bash
 python3 gen_upgrade_safetx.py generate build-config-RiskEngine-upgrade.json \
   deployment-info-RiskEngine-upgrade.json safe-txns-upgrade \
-  --timelock $TIMELOCK --delay 172800 --rpc-url $RPC_URL
+  --timelock $TIMELOCK --delay 259200 --rpc-url $RPC_URL
 ```
 
 Writes three files, each one Safe transaction:

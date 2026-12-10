@@ -11,7 +11,9 @@ import {SemiFungiblePositionManagerV4} from "@contracts/SemiFungiblePositionMana
 import {Multicall} from "@base/Multicall.sol";
 import {FactoryNFT} from "@base/FactoryNFT.sol";
 // External libraries
-import {ClonesWithImmutableArgs} from "clones-with-immutable-args/ClonesWithImmutableArgs.sol";
+import {CREATE3} from "solady/utils/CREATE3.sol";
+// Proxies
+import {BeaconProxyWithImmutableArgs} from "@contracts/proxies/BeaconProxyWithImmutableArgs.sol";
 // Libraries
 import {Errors} from "@libraries/Errors.sol";
 import {PanopticMath} from "@libraries/PanopticMath.sol";
@@ -44,12 +46,6 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
     );
 
     /*//////////////////////////////////////////////////////////////
-                                 TYPES
-    //////////////////////////////////////////////////////////////*/
-
-    using ClonesWithImmutableArgs for address;
-
-    /*//////////////////////////////////////////////////////////////
                          CONSTANTS & IMMUTABLE
     //////////////////////////////////////////////////////////////*/
 
@@ -59,11 +55,11 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
     /// @notice The Semi Fungible Position Manager (SFPM) which tracks option positions across Panoptic Pools.
     SemiFungiblePositionManagerV4 internal immutable SFPM;
 
-    /// @notice Reference implementation of the `PanopticPool` to clone.
-    address internal immutable POOL_REFERENCE;
+    /// @notice UpgradeableBeacon pointing to the `PanopticPool` implementation.
+    address public immutable POOL_BEACON;
 
-    /// @notice Reference implementation of the `CollateralTracker` to clone.
-    address internal immutable COLLATERAL_REFERENCE;
+    /// @notice UpgradeableBeacon pointing to the `CollateralTracker` implementation.
+    address public immutable COLLATERAL_BEACON;
 
     /// @notice The `observationCardinalityNext` to set on the Uniswap pool when a new PanopticPool is deployed.
     uint16 internal constant CARDINALITY_INCREASE = 51;
@@ -82,24 +78,27 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
     /// @notice Set immutable variables and store metadata pointers.
     /// @param _SFPM The canonical `SemiFungiblePositionManager` deployment
     /// @param _manager The canonical Uniswap V4 pool manager
-    /// @param _poolReference The reference implementation of the `PanopticPool` to clone
-    /// @param _collateralReference The reference implementation of the `CollateralTracker` to clone
+    /// @param _poolBeacon The `UpgradeableBeacon` pointing to the `PanopticPool` implementation
+    /// @param _collateralBeacon The `UpgradeableBeacon` pointing to the `CollateralTracker` implementation
     /// @param properties An array of identifiers for different categories of metadata
     /// @param indices A nested array of keys for K-V metadata pairs for each property in `properties`
     /// @param pointers Contains pointers to the metadata values stored in contract data slices for each index in `indices`
     constructor(
         SemiFungiblePositionManagerV4 _SFPM,
         IPoolManager _manager,
-        address _poolReference,
-        address _collateralReference,
+        address _poolBeacon,
+        address _collateralBeacon,
         bytes32[] memory properties,
         uint256[][] memory indices,
         Pointer[][] memory pointers
     ) FactoryNFT(properties, indices, pointers) {
+        if (_poolBeacon == address(0) || _collateralBeacon == address(0)) {
+            revert Errors.ZeroAddress();
+        }
         SFPM = _SFPM;
         POOL_MANAGER_V4 = _manager;
-        POOL_REFERENCE = _poolReference;
-        COLLATERAL_REFERENCE = _collateralReference;
+        POOL_BEACON = _poolBeacon;
+        COLLATERAL_BEACON = _collateralBeacon;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -147,63 +146,41 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
 
         // using CREATE3 for the PanopticPool given we don't know some of the immutable args (`CollateralTrackerV2` addresses)
         // this allows us to link the PanopticPool into the CollateralTrackers as an immutable arg without advance knowledge of their addresses
-        newPoolContract = PanopticPoolV2(ClonesWithImmutableArgs.addressOfClone3(salt32));
+        newPoolContract = PanopticPoolV2(CREATE3.getDeployed(salt32));
 
-        CollateralTrackerV2 collateralTracker0;
-        CollateralTrackerV2 collateralTracker1;
-        {
-            uint24 fee = key.fee;
-            // Deploy collateral token proxies
-            collateralTracker0 = CollateralTrackerV2(
-                COLLATERAL_REFERENCE.clone2(
-                    abi.encodePacked(
-                        newPoolContract,
-                        true,
-                        key.currency0,
-                        key.currency0,
-                        key.currency1,
-                        riskEngine,
-                        POOL_MANAGER_V4,
-                        fee
-                    )
-                )
-            );
-            collateralTracker1 = CollateralTrackerV2(
-                COLLATERAL_REFERENCE.clone2(
-                    abi.encodePacked(
-                        newPoolContract,
-                        false,
-                        key.currency1,
-                        key.currency0,
-                        key.currency1,
-                        riskEngine,
-                        POOL_MANAGER_V4,
-                        fee
-                    )
-                )
-            );
-        }
-
-        // This creates a new Panoptic Pool (proxy to the PanopticPool implementation)
-        newPoolContract = PanopticPoolV2(
-            POOL_REFERENCE.clone3(
-                abi.encodePacked(
-                    collateralTracker0,
-                    collateralTracker1,
-                    riskEngine,
-                    POOL_MANAGER_V4,
-                    poolId,
-                    abi.encode(key)
-                ),
-                salt32
-            )
+        // Deploy collateral token beacon proxies via CREATE2
+        CollateralTrackerV2 collateralTracker0 = _deployCollateralTracker(
+            newPoolContract,
+            true,
+            key,
+            riskEngine
+        );
+        CollateralTrackerV2 collateralTracker1 = _deployCollateralTracker(
+            newPoolContract,
+            false,
+            key,
+            riskEngine
         );
 
-        newPoolContract.initialize();
+        // This creates a new Panoptic Pool (upgradeable beacon proxy to the PanopticPool implementation)
+        newPoolContract = _deployPoolProxy(
+            salt32,
+            collateralTracker0,
+            collateralTracker1,
+            riskEngine,
+            poolId,
+            key
+        );
+
+        // Register the pool and initialize both trackers BEFORE `newPoolContract.initialize()` (which
+        // performs external ERC20 `approve()` calls on the pool tokens). Both `initialize()` functions
+        // are permissionless and rely on atomic same-transaction initialization here so no caller or
+        // reentering token can deploy a duplicate pool or interact with uninitialized trackers.
+        s_getPanopticPool[panopticPoolKey] = newPoolContract;
+
         collateralTracker0.initialize();
         collateralTracker1.initialize();
-
-        s_getPanopticPool[panopticPoolKey] = newPoolContract;
+        newPoolContract.initialize();
 
         // The Panoptic pool won't be safe to use until the observation cardinality is at least CARDINALITY_INCREASE
         // If this is not the case, we increase the next cardinality during deployment so the cardinality can catch up over time
@@ -263,9 +240,7 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
                 )
             );
 
-            uint256 rarity = PanopticMath.numberOfLeadingHexZeros(
-                ClonesWithImmutableArgs.addressOfClone3(newSalt)
-            );
+            uint256 rarity = PanopticMath.numberOfLeadingHexZeros(CREATE3.getDeployed(newSalt));
 
             if (rarity > highestRarity) {
                 // found a more rare address at this nonce
@@ -321,5 +296,64 @@ contract PanopticFactoryV4 is FactoryNFT, Multicall {
             // Hash 192 bytes (0xc0)
             hash := keccak256(freeMemPtr, 0xc0)
         }
+    }
+
+    /// @dev Deploys a PanopticPool beacon proxy via CREATE3.
+    function _deployPoolProxy(
+        bytes32 salt32,
+        CollateralTrackerV2 collateralTracker0,
+        CollateralTrackerV2 collateralTracker1,
+        IRiskEngine riskEngine,
+        uint64 poolId,
+        PoolKey calldata key
+    ) internal returns (PanopticPoolV2) {
+        return
+            PanopticPoolV2(
+                CREATE3.deploy(
+                    salt32,
+                    abi.encodePacked(
+                        type(BeaconProxyWithImmutableArgs).creationCode,
+                        abi.encode(
+                            POOL_BEACON,
+                            abi.encodePacked(
+                                collateralTracker0,
+                                collateralTracker1,
+                                riskEngine,
+                                POOL_MANAGER_V4,
+                                poolId,
+                                abi.encode(key)
+                            )
+                        )
+                    ),
+                    0
+                )
+            );
+    }
+
+    /// @dev Deploys a CollateralTracker beacon proxy via CREATE2.
+    function _deployCollateralTracker(
+        PanopticPoolV2 panopticPool,
+        bool underlyingIsToken0,
+        PoolKey calldata key,
+        IRiskEngine riskEngine
+    ) internal returns (CollateralTrackerV2) {
+        return
+            CollateralTrackerV2(
+                address(
+                    new BeaconProxyWithImmutableArgs{salt: bytes32(0)}(
+                        COLLATERAL_BEACON,
+                        abi.encodePacked(
+                            panopticPool,
+                            underlyingIsToken0,
+                            underlyingIsToken0 ? key.currency0 : key.currency1,
+                            key.currency0,
+                            key.currency1,
+                            riskEngine,
+                            POOL_MANAGER_V4,
+                            key.fee
+                        )
+                    )
+                )
+            );
     }
 }

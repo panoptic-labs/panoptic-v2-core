@@ -1,0 +1,159 @@
+{
+  "env": {
+    "UNIV3_FACTORY": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
+    "BEACON_TIMELOCK": "0x00000000000070C2f16d658cad7EB7Ce1CD69A6C",
+    "COLLATERAL_IMPL": "0x0000000000001d9c38CA405A2e04420865A08A33"
+  },
+  "skipDataContractDeploy": true,
+  "dataContracts": [
+    {
+      "address": "0x0000000000001Ab7fFe789237c76dc00D3DD4e57",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1c8461cdf60b8f001ba0800fb",
+      "nonce": 12
+    },
+    {
+      "address": "0x0000000000002D8d91e89eCf009A972d4740c694",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1ed047358c36ded037ea55a3e",
+      "nonce": 30
+    },
+    {
+      "address": "0x0000000000002dE9B30f908AD171257aB30023df",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a10e5616825afef5019d7963d3",
+      "nonce": 27
+    },
+    {
+      "address": "0x0000000000002eA0f5D36a076D5570b400800dDd",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a143b45da357028301c483cbeb",
+      "nonce": 15
+    },
+    {
+      "address": "0x00000000000046C4Faaf5b9C6ef32295009050d4",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1d263ec1953bfef0013be9038",
+      "nonce": 6
+    },
+    {
+      "address": "0x00000000000049f100c3061e84D62D34Cbae777C",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1689152f23c045902982053c8",
+      "nonce": 7
+    },
+    {
+      "address": "0x0000000000005b4Ff0F09cbe5DfF259aCc00607a",
+      "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a182e1956d28b60302a25a6c8e",
+      "nonce": 14
+    }
+  ],
+  "externalLinks": {
+    "PanopticMath": {
+      "path": "./contracts/libraries/PanopticMath.sol",
+      "address": "0x000000000000334bbd65C195581cf59ECf315932"
+    },
+    "InteractionHelper": {
+      "path": "./contracts/libraries/InteractionHelper.sol",
+      "address": "0x00000000000041fe14Ce3c2392337CE501aE8328"
+    }
+  },
+  "logicContracts": {
+    "SemiFungiblePositionManagerV3": {
+      "path": "./contracts/SemiFungiblePositionManagerV3.sol",
+      "deployment": {
+        "address": "0x000000000000f893CEE070d72ec7418e6dE2c602",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1a9d14047efd1cd024157f363",
+        "nonce": 11
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["$UNIV3_FACTORY", 2100000000000000000000, 10000],
+        ["address", "uint256", "uint256"]
+      ]
+    },
+    "SemiFungiblePositionManagerV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x0000000000000190c42e22C0f3b72bb8f988b0e6",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a117f487b133125e00ab8d6f12",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@SemiFungiblePositionManagerV3", "$BEACON_TIMELOCK", "0x"],
+        ["address", "address", "bytes"]
+      ]
+    },
+    "PanopticPoolV2": {
+      "path": "./contracts/PanopticPool.sol",
+      "deployment": {
+        "address": "0x000000000000fb2D57fc55f94a69cFfD01d13268",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1dbaed5d669542c00be880218",
+        "nonce": 15
+      },
+      "optimizeRuns": 133,
+      "links": ["InteractionHelper", "PanopticMath"],
+      "constructorArgs": [["@SemiFungiblePositionManagerV3Proxy"], ["address"]]
+    },
+    "CollateralTrackerBeacon": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
+      "deployment": {
+        "address": "0x000000000000b0Cdd214dBF1D4cA3Aa124c26336",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fbc3e66b66234403394fd551",
+        "nonce": 31
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["$COLLATERAL_IMPL", "$BEACON_TIMELOCK"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticPoolV3Beacon": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/beacon/UpgradeableBeacon.sol",
+      "artifactName": "UpgradeableBeacon",
+      "deployment": {
+        "address": "0x000000000000B0EDEAEEEB30dD448DD4afdB9BAB",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a14fdf0dc7e16b230140ba8461",
+        "nonce": 5
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticPoolV2", "$BEACON_TIMELOCK"],
+        ["address", "address"]
+      ]
+    },
+    "PanopticFactoryV3": {
+      "path": "./contracts/PanopticFactoryV3.sol",
+      "deployment": {
+        "address": "0x000000000000FbEd71Cf013770F078B1cD241431",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1bd68c041d8203d00ee60c218",
+        "nonce": 21
+      },
+      "optimizeRuns": 9999999,
+      "links": ["PanopticMath"],
+      "constructorArgs": [
+        [
+          "@SemiFungiblePositionManagerV3Proxy",
+          "$UNIV3_FACTORY",
+          "@PanopticPoolV3Beacon",
+          "@CollateralTrackerBeacon",
+          [],
+          [],
+          []
+        ],
+        ["address", "address", "address", "address", "bytes32[]", "uint256[][]", "uint256[][]"]
+      ]
+    },
+    "PanopticFactoryV3Proxy": {
+      "path": "./lib/openzeppelin-contracts/contracts/proxy/transparent/TransparentUpgradeableProxy.sol",
+      "artifactName": "TransparentUpgradeableProxy",
+      "deployment": {
+        "address": "0x000000000000010Dd64d8fA43F47dCA1fC566C1d",
+        "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a154610bbd7d1957008fe78a3c",
+        "nonce": 11
+      },
+      "optimizeRuns": 9999999,
+      "constructorArgs": [
+        ["@PanopticFactoryV3", "$BEACON_TIMELOCK", "$MD_FACTORY_INIT_DATA"],
+        ["address", "address", "bytes"]
+      ]
+    }
+  }
+}

@@ -19,6 +19,10 @@ import {IUniswapV3Factory} from "univ3-core/interfaces/IUniswapV3Factory.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Pointer, PointerLibrary} from "@types/Pointer.sol";
 import {PanopticHelper} from "@test_periphery/PanopticHelper.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {FactoryNFT} from "@base/FactoryNFT.sol";
 import {RiskEngineParams} from "./params/RiskEngineParams.sol";
 
 // TEST RUN:
@@ -92,13 +96,6 @@ contract DeployProtocol is Script {
             }
         }
 
-        SemiFungiblePositionManagerV4 sfpm = new SemiFungiblePositionManagerV4(
-            uniPoolManager,
-            21 * 10 ** 20,
-            21 * 10 ** 20,
-            10000
-        );
-
         PanopticGuardian panopticGuardian = new PanopticGuardian(
             vm.envAddress("GUARDIAN_ADMIN"),
             vm.envAddress("TREASURER")
@@ -114,38 +111,109 @@ contract DeployProtocol is Script {
         // risk engine HIGH
         new RiskEngineV2(4_500_000, 2_250_000, 128, 5_000_000, 9_000_000);
         */
-        address collateralTracker = address(new CollateralTrackerV2());
-
-        new PanopticFactoryV4(
-            sfpm,
-            uniPoolManager,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpm)))),
-            collateralTracker,
-            props,
-            indices,
-            pointers
-        );
-
-        SemiFungiblePositionManagerV3 sfpmV3 = new SemiFungiblePositionManagerV3(
-            uniV3Factory,
-            21 * 10 ** 20,
-            10000
-        );
-
-        new PanopticFactoryV3(
-            sfpmV3,
-            uniV3Factory,
-            address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
-            collateralTracker,
-            props,
-            indices,
-            pointers
-        );
+        _deployFactories(uniPoolManager, uniV3Factory, props, indices, pointers);
 
         //new PanopticHelper(ISemiFungiblePositionManager(address(sfpm)));
 
         // factory.tokenURI(0x00c34C41289e6c433723542BB1Eba79c6919504EDD);
         vm.stopBroadcast();
+    }
+
+    function _deployFactories(
+        IPoolManager uniPoolManager,
+        IUniswapV3Factory uniV3Factory,
+        bytes32[] memory props,
+        uint256[][] memory indices,
+        Pointer[][] memory pointers
+    ) internal {
+        address beaconProposer = vm.envAddress("BEACON_OWNER");
+        address[] memory proposers = new address[](1);
+        proposers[0] = beaconProposer;
+        address[] memory executors = new address[](1);
+        executors[0] = beaconProposer;
+        address beaconTimelock = address(
+            new TimelockController(3 days, proposers, executors, address(0))
+        );
+
+        address collateralBeacon = address(
+            new UpgradeableBeacon(address(new CollateralTrackerV2()), beaconTimelock)
+        );
+
+        bytes memory factoryInitData = abi.encodeCall(
+            FactoryNFT.initialize,
+            (props, indices, pointers)
+        );
+
+        // V4: proxied SFPM -> PanopticPoolV2 impl -> PoolV4Beacon -> proxied FactoryV4
+        SemiFungiblePositionManagerV4 sfpmV4 = SemiFungiblePositionManagerV4(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(
+                        new SemiFungiblePositionManagerV4(
+                            uniPoolManager,
+                            21 * 10 ** 20,
+                            21 * 10 ** 20,
+                            10000
+                        )
+                    ),
+                    beaconTimelock,
+                    ""
+                )
+            )
+        );
+        address poolV4Beacon = address(
+            new UpgradeableBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV4)))),
+                beaconTimelock
+            )
+        );
+        new TransparentUpgradeableProxy(
+            address(
+                new PanopticFactoryV4(
+                    sfpmV4,
+                    uniPoolManager,
+                    poolV4Beacon,
+                    collateralBeacon,
+                    new bytes32[](0),
+                    new uint256[][](0),
+                    new Pointer[][](0)
+                )
+            ),
+            beaconTimelock,
+            factoryInitData
+        );
+
+        // V3: proxied SFPM -> PanopticPoolV2 impl -> PoolV3Beacon -> proxied FactoryV3
+        SemiFungiblePositionManagerV3 sfpmV3 = SemiFungiblePositionManagerV3(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(new SemiFungiblePositionManagerV3(uniV3Factory, 21 * 10 ** 20, 10000)),
+                    beaconTimelock,
+                    ""
+                )
+            )
+        );
+        address poolV3Beacon = address(
+            new UpgradeableBeacon(
+                address(new PanopticPoolV2(ISemiFungiblePositionManager(address(sfpmV3)))),
+                beaconTimelock
+            )
+        );
+        new TransparentUpgradeableProxy(
+            address(
+                new PanopticFactoryV3(
+                    sfpmV3,
+                    uniV3Factory,
+                    poolV3Beacon,
+                    collateralBeacon,
+                    new bytes32[](0),
+                    new uint256[][](0),
+                    new Pointer[][](0)
+                )
+            ),
+            beaconTimelock,
+            factoryInitData
+        );
     }
 
     /// @dev Deploys each RiskEngine implementation behind its own RiskEngineProxy. Pools bind to the proxy
