@@ -115,6 +115,19 @@ def inject_metadata_env(config):
             ]
             for prop_pointers in metadata["pointers"]
         ]
+        config["env"]["MD_FACTORY_INIT_DATA"] = subprocess.run(
+            [
+                "cast",
+                "calldata",
+                "initialize(bytes32[],uint256[][],uint256[][])",
+                _format_abi_arg("bytes32[]", config["env"]["MD_PROPERTIES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_INDICES"]),
+                _format_abi_arg("uint256[][]", config["env"]["MD_POINTERS"]),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
 
 
 def api(chain_id, key, deadline=None, **params):

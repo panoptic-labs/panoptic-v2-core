@@ -46,7 +46,7 @@
   "sharedCreationCode": {
     "BuilderWallet": {
       "contracts": ["BuilderFactory"],
-      "initCodeHash": "0x6a0d5c6577773db023c0a2ffa778aa7bd42daedbce4a5b9ad7ddd38b422e7412"
+      "initCodeHash": "0xe5cb026ad7e341bd8a71e8ee63be6d9da2028d6eb2751f83da4335514594736a"
     }
   },
   "logicContracts": {
@@ -109,12 +109,12 @@
         "salt": "0x82bf455e9ebd6a541ef10b683de1edcaf05ce7a1fdacbdc9c0b26403e17431f4",
         "nonce": 13
       },
-      "optimizeRuns": 500,
+      "optimizeRuns": 50,
       "constructorArgs": [
         [
           "@PanopticGuardian",
           "@BuilderFactory",
-          "0x6a0d5c6577773db023c0a2ffa778aa7bd42daedbce4a5b9ad7ddd38b422e7412",
+          "0xe5cb026ad7e341bd8a71e8ee63be6d9da2028d6eb2751f83da4335514594736a",
           [
             9000000, 9000000, 4533471891108855828971580, 724, 149, 513, 90000, 10750000, 2000000,
             100000, 1000000, 4, 5000000, 6666667, 9000000, 26, 2000000, 3, 250, 5000, 4000,
