@@ -31,3 +31,7 @@ safe-txns-*
 deployment-info-beacon-*.json
 deployment-info-timelock*.json
 scratch
+
+# Rust build outputs and local mining results
+script/*/target
+script/pool-address-miner/results
